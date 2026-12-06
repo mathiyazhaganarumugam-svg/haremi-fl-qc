@@ -31,7 +31,7 @@ st.markdown("""
     .bento-hero-wrap {
         display: flex;
         justify-content: center;
-        margin-bottom: 18px;
+        margin-bottom: 16px;
     }
     .bento-hero {
         background: linear-gradient(135deg, #1E3A8A 0%, #2563EB 100%);
@@ -64,6 +64,42 @@ st.markdown("""
         white-space: nowrap;
     }
 
+    /* Grouped Background Container for 7-Module Strip */
+    .bento-strip-container {
+        background: linear-gradient(180deg, #DBEAFE 0%, #E0E7FF 100%);
+        border: 1px solid #BFDBFE;
+        border-radius: 16px;
+        padding: 14px;
+        margin-bottom: 16px;
+        box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.8), 0 4px 12px rgba(37, 99, 235, 0.06);
+        display: grid;
+        grid-template-columns: repeat(7, 1fr);
+        gap: 10px;
+    }
+    .check-pill {
+        background: #FFFFFF;
+        border: 1px solid #BFDBFE;
+        border-radius: 12px;
+        padding: 11px 8px;
+        text-align: center;
+        box-shadow: 0 2px 6px rgba(30, 58, 138, 0.06);
+        transition: transform 0.15s ease;
+    }
+    .check-pill:hover {
+        transform: translateY(-2px);
+        border-color: #60A5FA;
+    }
+    .check-pill-title {
+        font-size: 12px;
+        font-weight: 700;
+        color: #1E3A8A;
+    }
+    .check-pill-desc {
+        font-size: 10px;
+        color: #475569;
+        margin-top: 3px;
+    }
+
     /* Bento Cards */
     .bento-card {
         background: #FFFFFF;
@@ -92,26 +128,6 @@ st.markdown("""
         font-size: 11px;
         color: #475569;
         margin-top: 4px;
-    }
-
-    /* Checklist Mini Bento Pill */
-    .check-pill {
-        background: #FFFFFF;
-        border: 1px solid #BFDBFE;
-        border-radius: 12px;
-        padding: 10px 8px;
-        text-align: center;
-        box-shadow: 0 2px 6px rgba(37, 99, 235, 0.05);
-    }
-    .check-pill-title {
-        font-size: 12px;
-        font-weight: 700;
-        color: #1E3A8A;
-    }
-    .check-pill-desc {
-        font-size: 10px;
-        color: #475569;
-        margin-top: 2px;
     }
 
     /* File Uploader Styling */
@@ -189,7 +205,7 @@ if not st.session_state.authenticated:
 # ==========================================
 st.markdown(HERO_HEADER_HTML, unsafe_allow_html=True)
 
-# 7-Module Bento Strip
+# 7-Module Bento Strip inside Soft Blue Container
 checks = [
     ("01. Metadata", "ISBN, Title, Lang, Author"),
     ("02. Pagination", "Page & Word Count Sync"),
@@ -199,17 +215,17 @@ checks = [
     ("06. EPUBCheck", "v5.3.0 Spec Validation"),
     ("07. DAISY Ace", "A11y Audit & Compliance"),
 ]
-cols = st.columns(7)
-for col, (title, desc) in zip(cols, checks):
-    with col:
-        st.markdown(f"""
-            <div class="check-pill">
-                <div class="check-pill-title">{title}</div>
-                <div class="check-pill-desc">{desc}</div>
-            </div>
-        """, unsafe_allow_html=True)
 
-st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
+pills_html = '<div class="bento-strip-container">'
+for title, desc in checks:
+    pills_html += f"""
+        <div class="check-pill">
+            <div class="check-pill-title">{title}</div>
+            <div class="check-pill-desc">{desc}</div>
+        </div>
+    """
+pills_html += '</div>'
+st.markdown(pills_html, unsafe_allow_html=True)
 
 # Bento Upload Grid
 u_col1, u_col2 = st.columns(2)
