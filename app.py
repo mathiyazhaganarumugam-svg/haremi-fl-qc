@@ -19,7 +19,6 @@ st.markdown("""
         background-color: #EFF6FF;
         font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
     }
-    /* Keep Streamlit top bar transparent & push content down so nothing overlaps */
     [data-testid="stHeader"] {
         background-color: rgba(239, 246, 255, 0.85);
     }
@@ -58,20 +57,20 @@ st.markdown("""
         letter-spacing: -0.3px;
     }
 
-    /* Right-side Dropdown Popover Button Styling */
+    /* Right-side Logout Popover Button Styling */
     [data-testid="stPopover"] > button {
         background-color: #FFFFFF;
-        border: 1px solid #BFDBFE;
-        color: #1E3A8A;
+        border: 1px solid #FECACA;
+        color: #DC2626;
         border-radius: 10px;
         font-size: 13px;
         font-weight: 600;
         padding: 6px 14px;
-        box-shadow: 0 2px 6px rgba(37, 99, 235, 0.08);
+        box-shadow: 0 2px 6px rgba(220, 38, 38, 0.08);
     }
     [data-testid="stPopover"] > button:hover {
-        border-color: #2563EB;
-        background-color: #F8FAFC;
+        border-color: #DC2626;
+        background-color: #FEF2F2;
     }
 
     /* Grouped Background Container for 7-Module Strip */
@@ -203,23 +202,23 @@ if not st.session_state.authenticated:
     st.stop()
 
 # ==========================================
-# HEADER ROW WITH RIGHT-SIDE DROPDOWN MENU
+# HEADER ROW WITH RIGHT-SIDE LOGOUT CONFIRMATION
 # ==========================================
 h_left, h_center, h_right = st.columns([1.2, 5, 1.2])
 with h_center:
     st.markdown(HEADER_HTML, unsafe_allow_html=True)
 with h_right:
-    with st.popover("Options ▾", use_container_width=True):
-        st.markdown("**QC Engine Specs**")
-        st.caption("• EPUBCheck v5.3.0\n• DAISY Ace A11y\n• WCAG 2.1 AA (4.5:1)\n• NVDA Span Validator")
-        st.divider()
-        if st.button("Reset Workspace", use_container_width=True):
-            for k in ["excel_bytes", "report_name", "epub_name", "fail_count", "check_count", "is_clean", "cat_counts"]:
-                st.session_state.pop(k, None)
-            st.rerun()
-        if st.button("Logout", use_container_width=True):
-            st.session_state.authenticated = False
-            st.rerun()
+    with st.popover("Logout", use_container_width=True):
+        st.markdown("**Are you sure you want to logout?**")
+        y_col, n_col = st.columns(2)
+        with y_col:
+            if st.button("Yes", use_container_width=True):
+                for k in ["authenticated", "excel_bytes", "report_name", "epub_name", "fail_count", "check_count", "is_clean", "cat_counts"]:
+                    st.session_state.pop(k, None)
+                st.rerun()
+        with n_col:
+            if st.button("No", use_container_width=True):
+                st.rerun()
 
 # ==========================================
 # 7-MODULE BENTO STRIP
