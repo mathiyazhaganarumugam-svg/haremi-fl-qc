@@ -23,26 +23,45 @@ st.markdown("""
     footer {visibility: hidden;}
     header {visibility: hidden;}
     .block-container {
-        padding-top: 1.5rem;
-        padding-bottom: 1.5rem;
+        padding-top: 1.2rem;
+        padding-bottom: 1.2rem;
     }
 
-    /* Compact Royal Blue Centered Hero Banner */
+    /* Compact Centered Logo + Title Pill Banner */
+    .bento-hero-wrap {
+        display: flex;
+        justify-content: center;
+        margin-bottom: 18px;
+    }
     .bento-hero {
         background: linear-gradient(135deg, #1E3A8A 0%, #2563EB 100%);
         color: #FFFFFF;
-        padding: 14px 20px;
-        border-radius: 14px;
-        margin-bottom: 16px;
-        box-shadow: 0 6px 16px -4px rgba(30, 58, 138, 0.2);
-        text-align: center;
+        padding: 10px 24px;
+        border-radius: 50px;
+        box-shadow: 0 6px 16px -4px rgba(30, 58, 138, 0.25);
+        display: inline-flex;
+        align-items: center;
+        gap: 12px;
+    }
+    .bento-logo {
+        width: 32px;
+        height: 32px;
+        background: rgba(255, 255, 255, 0.16);
+        border: 1px solid rgba(255, 255, 255, 0.3);
+        border-radius: 50%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
     }
     .bento-hero h1 {
         margin: 0;
-        font-size: 20px;
+        padding: 0;
+        font-size: 17px;
         font-weight: 700;
-        letter-spacing: -0.3px;
+        letter-spacing: -0.2px;
         color: #FFFFFF;
+        white-space: nowrap;
     }
 
     /* Bento Cards */
@@ -125,6 +144,22 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
+# Reusable Header HTML with Custom SVG Book + Checkmark Logo
+HERO_HEADER_HTML = """
+<div class="bento-hero-wrap">
+    <div class="bento-hero">
+        <div class="bento-logo">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+                <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
+                <polyline points="9 11 11.5 13.5 16 9"></polyline>
+            </svg>
+        </div>
+        <h1>Haremi Fixed Layout EPUB — QC Validator</h1>
+    </div>
+</div>
+"""
+
 # ==========================================
 # TEAM PASSWORD LOGIN
 # ==========================================
@@ -134,11 +169,7 @@ if "authenticated" not in st.session_state:
     st.session_state.authenticated = False
 
 if not st.session_state.authenticated:
-    st.markdown("""
-        <div class="bento-hero">
-            <h1>Haremi Fixed Layout EPUB — QC Validator</h1>
-        </div>
-    """, unsafe_allow_html=True)
+    st.markdown(HERO_HEADER_HTML, unsafe_allow_html=True)
 
     c1, c2, c3 = st.columns([1, 1.4, 1])
     with c2:
@@ -156,11 +187,7 @@ if not st.session_state.authenticated:
 # ==========================================
 # MAIN QC VALIDATOR DASHBOARD
 # ==========================================
-st.markdown("""
-    <div class="bento-hero">
-        <h1>Haremi Fixed Layout EPUB — QC Validator</h1>
-    </div>
-""", unsafe_allow_html=True)
+st.markdown(HERO_HEADER_HTML, unsafe_allow_html=True)
 
 # 7-Module Bento Strip
 checks = [
@@ -254,7 +281,6 @@ if "excel_bytes" in st.session_state:
             </div>
         """, unsafe_allow_html=True)
 
-    # Category-wise Issue Breakdown Strip (Great for Management Demo)
     if not st.session_state["is_clean"] and st.session_state.get("cat_counts"):
         cat_items = list(st.session_state["cat_counts"].items())
         b_cols = st.columns(len(cat_items))
