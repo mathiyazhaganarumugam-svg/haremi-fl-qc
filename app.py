@@ -161,20 +161,20 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # Reusable Header HTML with Custom SVG Book + Checkmark Logo
-HERO_HEADER_HTML = """
-<div class="bento-hero-wrap">
-    <div class="bento-hero">
-        <div class="bento-logo">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
-                <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
-                <polyline points="9 11 11.5 13.5 16 9"></polyline>
-            </svg>
-        </div>
-        <h1>Haremi Fixed Layout EPUB — QC Validator</h1>
-    </div>
-</div>
-"""
+HERO_HEADER_HTML = (
+    '<div class="bento-hero-wrap">'
+    '<div class="bento-hero">'
+    '<div class="bento-logo">'
+    '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">'
+    '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>'
+    '<path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>'
+    '<polyline points="9 11 11.5 13.5 16 9"></polyline>'
+    '</svg>'
+    '</div>'
+    '<h1>Haremi Fixed Layout EPUB — QC Validator</h1>'
+    '</div>'
+    '</div>'
+)
 
 # ==========================================
 # TEAM PASSWORD LOGIN
@@ -205,7 +205,7 @@ if not st.session_state.authenticated:
 # ==========================================
 st.markdown(HERO_HEADER_HTML, unsafe_allow_html=True)
 
-# 7-Module Bento Strip inside Soft Blue Container
+# 7-Module Bento Strip inside Soft Blue Container (No indentation to avoid Markdown code-block bug)
 checks = [
     ("01. Metadata", "ISBN, Title, Lang, Author"),
     ("02. Pagination", "Page & Word Count Sync"),
@@ -216,15 +216,10 @@ checks = [
     ("07. DAISY Ace", "A11y Audit & Compliance"),
 ]
 
-pills_html = '<div class="bento-strip-container">'
-for title, desc in checks:
-    pills_html += f"""
-        <div class="check-pill">
-            <div class="check-pill-title">{title}</div>
-            <div class="check-pill-desc">{desc}</div>
-        </div>
-    """
-pills_html += '</div>'
+pills_html = '<div class="bento-strip-container">' + "".join([
+    f'<div class="check-pill"><div class="check-pill-title">{title}</div><div class="check-pill-desc">{desc}</div></div>'
+    for title, desc in checks
+]) + '</div>'
 st.markdown(pills_html, unsafe_allow_html=True)
 
 # Bento Upload Grid
@@ -271,44 +266,42 @@ if "excel_bytes" in st.session_state:
     st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
     m1, m2, m3 = st.columns(3)
     with m1:
-        st.markdown(f"""
-            <div class="bento-card">
-                <div class="bento-card-title">Validation Status</div>
-                <div class="bento-metric-val" style="color: {'#16A34A' if st.session_state['is_clean'] else '#DC2626'};">
-                    {'PASS' if st.session_state['is_clean'] else 'ISSUES FOUND'}
-                </div>
-                <div class="bento-metric-sub">{st.session_state['epub_name']}</div>
-            </div>
-        """, unsafe_allow_html=True)
+        status_color = "#16A34A" if st.session_state["is_clean"] else "#DC2626"
+        status_text = "PASS" if st.session_state["is_clean"] else "ISSUES FOUND"
+        st.markdown(
+            f'<div class="bento-card">'
+            f'<div class="bento-card-title">Validation Status</div>'
+            f'<div class="bento-metric-val" style="color: {status_color};">{status_text}</div>'
+            f'<div class="bento-metric-sub">{st.session_state["epub_name"]}</div>'
+            f'</div>',
+            unsafe_allow_html=True
+        )
     with m2:
-        st.markdown(f"""
-            <div class="bento-card">
-                <div class="bento-card-title">Critical Fails / Errors</div>
-                <div class="bento-metric-val" style="color: #DC2626;">{st.session_state['fail_count']}</div>
-                <div class="bento-metric-sub">Logged in Excel report</div>
-            </div>
-        """, unsafe_allow_html=True)
+        st.markdown(
+            f'<div class="bento-card">'
+            f'<div class="bento-card-title">Critical Fails / Errors</div>'
+            f'<div class="bento-metric-val" style="color: #DC2626;">{st.session_state["fail_count"]}</div>'
+            f'<div class="bento-metric-sub">Logged in Excel report</div>'
+            f'</div>',
+            unsafe_allow_html=True
+        )
     with m3:
-        st.markdown(f"""
-            <div class="bento-card">
-                <div class="bento-card-title">Warnings / Manual Check</div>
-                <div class="bento-metric-val" style="color: #D97706;">{st.session_state['check_count']}</div>
-                <div class="bento-metric-sub">Logged in Excel report</div>
-            </div>
-        """, unsafe_allow_html=True)
+        st.markdown(
+            f'<div class="bento-card">'
+            f'<div class="bento-card-title">Warnings / Manual Check</div>'
+            f'<div class="bento-metric-val" style="color: #D97706;">{st.session_state["check_count"]}</div>'
+            f'<div class="bento-metric-sub">Logged in Excel report</div>'
+            f'</div>',
+            unsafe_allow_html=True
+        )
 
     if not st.session_state["is_clean"] and st.session_state.get("cat_counts"):
         cat_items = list(st.session_state["cat_counts"].items())
-        b_cols = st.columns(len(cat_items))
-        for b_col, (cat_name, count) in zip(b_cols, cat_items):
-            with b_col:
-                st.markdown(f"""
-                    <div class="check-pill">
-                        <div class="check-pill-title">{cat_name}</div>
-                        <div class="bento-metric-val" style="font-size:18px; color:#DC2626; margin-top:2px;">{count}</div>
-                    </div>
-                """, unsafe_allow_html=True)
-        st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
+        cat_strip = '<div class="bento-strip-container" style="grid-template-columns: repeat(' + str(len(cat_items)) + ', 1fr);">' + "".join([
+            f'<div class="check-pill"><div class="check-pill-title">{cat_name}</div><div class="bento-metric-val" style="font-size:18px; color:#DC2626; margin-top:2px;">{count}</div></div>'
+            for cat_name, count in cat_items
+        ]) + '</div>'
+        st.markdown(cat_strip, unsafe_allow_html=True)
 
     d_col1, d_col2 = st.columns([4, 1])
     with d_col1:
