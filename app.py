@@ -26,7 +26,7 @@ st.markdown("""
     footer {visibility: hidden;}
     .block-container {
         padding-top: 3.2rem !important;
-        padding-bottom: 1.5rem !important;
+        padding-bottom: 3.5rem !important;
     }
 
     /* Clean Centered Title + Logo */
@@ -161,6 +161,22 @@ st.markdown("""
         box-shadow: 0 6px 18px rgba(37, 99, 235, 0.4);
         color: #FFFFFF;
     }
+
+    /* Fixed Bottom-Right Tagline */
+    .bottom-right-tagline {
+        position: fixed;
+        right: 24px;
+        bottom: 14px;
+        font-size: 13px;
+        font-weight: 700;
+        color: #1E3A8A;
+        background: rgba(255, 255, 255, 0.9);
+        border: 1px solid #BFDBFE;
+        padding: 6px 14px;
+        border-radius: 20px;
+        box-shadow: 0 2px 8px rgba(30, 58, 138, 0.08);
+        z-index: 999;
+    }
 </style>
 """, unsafe_allow_html=True)
 
@@ -177,8 +193,10 @@ HEADER_HTML = (
     '</div>'
 )
 
+TAGLINE_HTML = '<div class="bottom-right-tagline">Smarter Testing. Superior Quality. Faster Delivery.</div>'
+
 # ==========================================
-# LOGOUT CONFIRMATION DIALOG (CLOSES CLEANLY ON 'NO')
+# LOGOUT CONFIRMATION DIALOG
 # ==========================================
 @st.dialog("Confirm Logout")
 def confirm_logout_dialog():
@@ -216,6 +234,7 @@ if not st.session_state.authenticated:
             else:
                 st.error("Invalid password. Please contact your QC Lead.")
         st.markdown('</div>', unsafe_allow_html=True)
+    st.markdown(TAGLINE_HTML, unsafe_allow_html=True)
     st.stop()
 
 # ==========================================
@@ -341,3 +360,5 @@ if "excel_bytes" in st.session_state:
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         use_container_width=True
     )
+
+st.markdown(TAGLINE_HTML, unsafe_allow_html=True)
