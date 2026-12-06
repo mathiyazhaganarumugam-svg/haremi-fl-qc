@@ -1,0 +1,8 @@
+pymupdf
+ebooklib
+beautifulsoup4
+pandas
+openpyxl
+cssutils
+webcolors
+streamlit
