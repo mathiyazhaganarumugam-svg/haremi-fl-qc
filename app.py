@@ -19,46 +19,59 @@ st.markdown("""
         background-color: #EFF6FF;
         font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
     }
-    /* Hide Streamlit top bar & footer cleanly without clipping content */
+    /* Keep Streamlit top bar transparent & push content down so nothing overlaps */
     [data-testid="stHeader"] {
-        background: transparent;
-        height: 0px;
-    }
-    [data-testid="stToolbar"] {
-        display: none;
+        background-color: rgba(239, 246, 255, 0.85);
     }
     #MainMenu {visibility: hidden;}
     footer {visibility: hidden;}
     .block-container {
-        padding-top: 1.5rem !important;
+        padding-top: 3.2rem !important;
         padding-bottom: 1.5rem !important;
     }
 
-    /* Clean Centered Title (No Blue Box/Pill) */
+    /* Clean Centered Title + Logo */
     .clean-title-wrap {
         display: flex;
         align-items: center;
         justify-content: center;
         gap: 10px;
-        margin-bottom: 18px;
+        padding-top: 4px;
     }
     .clean-logo-icon {
-        width: 30px;
-        height: 30px;
-        background: #1E3A8A;
-        border-radius: 8px;
+        width: 32px;
+        height: 32px;
+        background: linear-gradient(135deg, #1E3A8A 0%, #2563EB 100%);
+        border-radius: 9px;
         display: flex;
         align-items: center;
         justify-content: center;
         flex-shrink: 0;
+        box-shadow: 0 3px 8px rgba(30, 58, 138, 0.25);
     }
     .clean-title-text {
         margin: 0;
         padding: 0;
-        font-size: 22px;
+        font-size: 21px;
         font-weight: 800;
         color: #1E3A8A;
         letter-spacing: -0.3px;
+    }
+
+    /* Right-side Dropdown Popover Button Styling */
+    [data-testid="stPopover"] > button {
+        background-color: #FFFFFF;
+        border: 1px solid #BFDBFE;
+        color: #1E3A8A;
+        border-radius: 10px;
+        font-size: 13px;
+        font-weight: 600;
+        padding: 6px 14px;
+        box-shadow: 0 2px 6px rgba(37, 99, 235, 0.08);
+    }
+    [data-testid="stPopover"] > button:hover {
+        border-color: #2563EB;
+        background-color: #F8FAFC;
     }
 
     /* Grouped Background Container for 7-Module Strip */
@@ -67,6 +80,7 @@ st.markdown("""
         border: 1px solid #BFDBFE;
         border-radius: 16px;
         padding: 14px;
+        margin-top: 10px;
         margin-bottom: 18px;
         box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.8), 0 4px 12px rgba(37, 99, 235, 0.06);
         display: grid;
@@ -173,6 +187,7 @@ if "authenticated" not in st.session_state:
 
 if not st.session_state.authenticated:
     st.markdown(HEADER_HTML, unsafe_allow_html=True)
+    st.markdown("<div style='height:14px;'></div>", unsafe_allow_html=True)
 
     c1, c2, c3 = st.columns([1, 1.4, 1])
     with c2:
@@ -188,10 +203,27 @@ if not st.session_state.authenticated:
     st.stop()
 
 # ==========================================
-# MAIN QC VALIDATOR DASHBOARD
+# HEADER ROW WITH RIGHT-SIDE DROPDOWN MENU
 # ==========================================
-st.markdown(HEADER_HTML, unsafe_allow_html=True)
+h_left, h_center, h_right = st.columns([1.2, 5, 1.2])
+with h_center:
+    st.markdown(HEADER_HTML, unsafe_allow_html=True)
+with h_right:
+    with st.popover("Options ▾", use_container_width=True):
+        st.markdown("**QC Engine Specs**")
+        st.caption("• EPUBCheck v5.3.0\n• DAISY Ace A11y\n• WCAG 2.1 AA (4.5:1)\n• NVDA Span Validator")
+        st.divider()
+        if st.button("Reset Workspace", use_container_width=True):
+            for k in ["excel_bytes", "report_name", "epub_name", "fail_count", "check_count", "is_clean", "cat_counts"]:
+                st.session_state.pop(k, None)
+            st.rerun()
+        if st.button("Logout", use_container_width=True):
+            st.session_state.authenticated = False
+            st.rerun()
 
+# ==========================================
+# 7-MODULE BENTO STRIP
+# ==========================================
 checks = [
     ("01. Metadata", "ISBN, Title, Lang, Author"),
     ("02. Pagination", "Page & Word Count Sync"),
@@ -208,6 +240,9 @@ pills_html = '<div class="bento-strip-container">' + "".join([
 ]) + '</div>'
 st.markdown(pills_html, unsafe_allow_html=True)
 
+# ==========================================
+# UPLOAD GRID
+# ==========================================
 u_col1, u_col2 = st.columns(2)
 with u_col1:
     st.markdown('<div class="bento-card-title" style="text-align:left;">Step 1 — Input PDF</div>', unsafe_allow_html=True)
@@ -218,6 +253,9 @@ with u_col2:
 
 st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
 
+# ==========================================
+# RUN VALIDATION
+# ==========================================
 if st.button("Run QC Validation", type="primary"):
     if not pdf_file or not epub_file:
         st.warning("Please upload both Input PDF and Output EPUB files.")
@@ -245,6 +283,9 @@ if st.button("Run QC Validation", type="primary"):
                 st.session_state["is_clean"] = (len(df) == 1 and df.iloc[0]["Status"] == "PASS")
                 st.session_state["cat_counts"] = df["Category"].apply(lambda x: x.split(" - ")[0]).value_counts().to_dict()
 
+# ==========================================
+# SUMMARY CARDS & EXCEL DOWNLOAD
+# ==========================================
 if "excel_bytes" in st.session_state:
     st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
     m1, m2, m3 = st.columns(3)
@@ -286,17 +327,10 @@ if "excel_bytes" in st.session_state:
         ]) + '</div>'
         st.markdown(cat_strip, unsafe_allow_html=True)
 
-    d_col1, d_col2 = st.columns([4, 1])
-    with d_col1:
-        st.download_button(
-            label=f"Download Formatted QC Report ({st.session_state['report_name']})",
-            data=st.session_state["excel_bytes"],
-            file_name=st.session_state["report_name"],
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            use_container_width=True
-        )
-    with d_col2:
-        if st.button("Clear / Reset"):
-            for k in ["excel_bytes", "report_name", "epub_name", "fail_count", "check_count", "is_clean", "cat_counts"]:
-                st.session_state.pop(k, None)
-            st.rerun()
+    st.download_button(
+        label=f"Download Formatted QC Report ({st.session_state['report_name']})",
+        data=st.session_state["excel_bytes"],
+        file_name=st.session_state["report_name"],
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        use_container_width=True
+    )
