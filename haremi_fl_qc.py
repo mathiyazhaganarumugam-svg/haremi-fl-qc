@@ -3,10 +3,14 @@ import re
 import json
 import zipfile
 import subprocess
+import urllib.request
 import fitz  # PyMuPDF
 import pandas as pd
 from bs4 import BeautifulSoup
 import webcolors
+from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+from openpyxl.utils import get_column_letter
+
 
 def parse_color(color_str):
     color_str = color_str.strip().lower()
@@ -21,6 +25,7 @@ def parse_color(color_str):
     except Exception:
         return None
 
+
 def relative_luminance(rgb):
     r, g, b = [x / 255.0 for x in rgb]
     r = r / 12.92 if r <= 0.03928 else ((r + 0.055) / 1.055) ** 2.4
@@ -28,10 +33,12 @@ def relative_luminance(rgb):
     b = b / 12.92 if b <= 0.03928 else ((b + 0.055) / 1.055) ** 2.4
     return 0.2126 * r + 0.7152 * g + 0.0722 * b
 
+
 def contrast_ratio(rgb1, rgb2):
     l1 = relative_luminance(rgb1)
     l2 = relative_luminance(rgb2)
     return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+
 
 def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir):
     issues = []
@@ -57,7 +64,9 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir):
         manifest = {item["id"]: item["href"] for item in opf_soup.find_all("item")}
         spine_files = [manifest[ref["idref"]] for ref in opf_soup.find_all("itemref") if ref["idref"] in manifest]
 
-        # 1. METADATA
+        # ==========================================
+        # 1. METADATA CHECK
+        # ==========================================
         pdf_meta = pdf_doc.metadata
         epub_title = opf_soup.find("dc:title").text.strip() if opf_soup.find("dc:title") else "Missing"
         epub_author = opf_soup.find("dc:creator").text.strip() if opf_soup.find("dc:creator") else "Missing"
@@ -90,7 +99,9 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir):
         if epub_lang == "Missing" or len(epub_lang) < 2:
             log("Metadata - Language", "content.opf", "ISO Code (e.g., en)", epub_lang, "FAIL", "Invalid language")
 
-        # 2. PAGINATION
+        # ==========================================
+        # 2. PAGINATION CHECK
+        # ==========================================
         if len(pdf_doc) != len(spine_files):
             log("Pagination - Count", "Spine", f"{len(pdf_doc)} Pages", f"{len(spine_files)} XHTMLs", "FAIL", "Page count mismatch")
 
@@ -105,7 +116,9 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir):
                 if diff > 0.15:
                     log("Pagination - Content", f"Page {idx+1} ({spine_files[idx]})", f"~{len(pdf_words)} words", f"~{len(epub_words)} words", "FAIL", f"{int(diff*100)}% content difference")
 
-        # 3. TOC
+        # ==========================================
+        # 3. TOC CONTENT & NAVIGATION CHECK
+        # ==========================================
         pdf_toc = pdf_doc.get_toc()
         nav_item = opf_soup.find("item", {"properties": re.compile(r'\bnav\b')})
         if not nav_item:
@@ -143,7 +156,9 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir):
                         if act_page != exp_page:
                             log("TOC - Page Link", title, f"Page {exp_page}", f"Page {act_page}", "FAIL", "Links to wrong page")
 
-        # 4. WCAG 2.1 CONTRAST & 5. NVDA WORD-BY-WORD
+        # ==========================================
+        # 4. WCAG 2.1 CONTRAST & 5. NVDA WORD-BY-WORD CHECK
+        # ==========================================
         css_rules = {}
         for f in epub_zip.namelist():
             if f.endswith(".css"):
@@ -179,25 +194,49 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir):
                 style = parent.get("style", "")
                 fg_m = re.search(r'(?<!background-)color\s*:\s*([^;]+)', style)
                 bg_m = re.search(r'background-color\s*:\s*([^;]+)', style)
-                if fg_m: fg_rgb = parse_color(fg_m.group(1))
-                if bg_m: bg_rgb = parse_color(bg_m.group(1)) or bg_rgb
+                if fg_m:
+                    fg_rgb = parse_color(fg_m.group(1))
+                if bg_m:
+                    bg_rgb = parse_color(bg_m.group(1)) or bg_rgb
 
                 if not fg_rgb and parent.get("class"):
                     for cls in parent.get("class"):
                         rule = css_rules.get(f".{cls}")
                         if rule:
-                            if rule["fg"]: fg_rgb = rule["fg"]
-                            if rule["bg"]: bg_rgb = rule["bg"]
+                            if rule["fg"]:
+                                fg_rgb = rule["fg"]
+                            if rule["bg"]:
+                                bg_rgb = rule["bg"]
 
                 if fg_rgb and bg_rgb:
                     ratio = contrast_ratio(fg_rgb, bg_rgb)
                     if ratio < 4.5:
                         log("WCAG 2.1 Contrast", f"Page {idx+1} ({sp})", ">= 4.5:1", f"{ratio:.2f}:1", "FAIL", f"Low contrast on '{tag.strip()[:25]}'")
 
-    # 6. EPUBCHECK 5.3.0
+    # ==========================================
+    # 6. EPUBCHECK 5.3.0 (Auto-Download on Cloud)
+    # ==========================================
+    if not os.path.exists(epubcheck_jar):
+        cached_jar = "/tmp/epubcheck-5.3.0/epubcheck.jar"
+        if os.path.exists(cached_jar):
+            epubcheck_jar = cached_jar
+        else:
+            try:
+                zip_tmp = "/tmp/epubcheck-5.3.0.zip"
+                urllib.request.urlretrieve(
+                    "https://github.com/w3c/epubcheck/releases/download/v5.3.0/epubcheck-5.3.0.zip",
+                    zip_tmp
+                )
+                with zipfile.ZipFile(zip_tmp, "r") as zf:
+                    zf.extractall("/tmp/")
+                if os.path.exists(cached_jar):
+                    epubcheck_jar = cached_jar
+            except Exception as e:
+                log("EPUBCheck 5.3.0", "System", "Download JAR", str(e), "ERROR", "Failed to download EPUBCheck")
+
     if os.path.exists(epubcheck_jar):
         ec_json = os.path.join(work_dir, "epubcheck.json")
-        subprocess.run(["java", "-jar", epubcheck_jar, epub_path, "--json", ec_json], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        res = subprocess.run(["java", "-jar", epubcheck_jar, epub_path, "--json", ec_json], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if os.path.exists(ec_json):
             with open(ec_json, "r", encoding="utf-8") as f:
                 for msg in json.load(f).get("messages", []):
@@ -205,11 +244,37 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir):
                     if sev in ["FATAL", "ERROR", "WARNING"]:
                         loc = msg.get("locations", [{}])[0]
                         log(f"EPUBCheck ({sev})", f"{loc.get('path','')} L:{loc.get('line','-')}", "Valid EPUB", msg.get("ID", ""), sev, msg.get("message", ""))
+        elif res.returncode != 0:
+            log("EPUBCheck 5.3.0", "System", "Java Runtime", res.stderr.decode("utf-8", errors="ignore")[:150], "ERROR", "Add default-jre to packages.txt & Reboot app")
 
-    # 7. DAISY ACE
+    # ==========================================
+    # 7. DAISY ACE (Auto-Install with System Chromium)
+    # ==========================================
     ace_dir = os.path.join(work_dir, "ace_out")
+    ace_cmd = "ace"
+    env = os.environ.copy()
+    env["PUPPETEER_SKIP_CHROMIUM_DOWNLOAD"] = "true"
+    for chrom_path in ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"]:
+        if os.path.exists(chrom_path):
+            env["PUPPETEER_EXECUTABLE_PATH"] = chrom_path
+            break
+
     try:
-        subprocess.run(["ace", "-f", "-o", ace_dir, epub_path], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        subprocess.run(["ace", "--version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, env=env)
+    except Exception:
+        local_npm_dir = "/tmp/daisy_ace_pkg"
+        local_ace_bin = os.path.join(local_npm_dir, "node_modules", ".bin", "ace")
+        if not os.path.exists(local_ace_bin):
+            os.makedirs(local_npm_dir, exist_ok=True)
+            subprocess.run(
+                ["npm", "install", "--no-save", "--prefix", local_npm_dir, "@daisy/ace"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env
+            )
+        if os.path.exists(local_ace_bin):
+            ace_cmd = local_ace_bin
+
+    try:
+        res_ace = subprocess.run([ace_cmd, "-f", "-o", ace_dir, epub_path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
         ace_json = os.path.join(ace_dir, "report.json")
         if os.path.exists(ace_json):
             with open(ace_json, "r", encoding="utf-8") as f:
@@ -219,15 +284,59 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir):
                         res = sub.get("earl:result", {})
                         if res.get("earl:outcome") == "fail":
                             log("DAISY Ace", url, "Pass", sub.get("earl:test", {}).get("dct:title", ""), "FAIL", res.get("dct:description", ""))
-    except FileNotFoundError:
-        log("DAISY Ace", "System", "ace installed", "Not found", "ERROR", "Install @daisy/ace")
+        elif res_ace.returncode != 0:
+            err_txt = res_ace.stderr.decode("utf-8", errors="ignore").strip()[:180]
+            log("DAISY Ace", "System", "Node.js + Chromium", err_txt or "Execution failed", "ERROR", "Add nodejs, npm, chromium to packages.txt & Reboot")
+    except Exception as e:
+        log("DAISY Ace", "System", "DAISY Ace CLI", str(e), "ERROR", "Add nodejs, npm, chromium to packages.txt & Reboot")
 
-    # EXPORT EXCEL
+    # ==========================================
+    # EXPORT FORMATTED EXCEL (Bold Header + Auto-Expand Columns)
+    # ==========================================
     df = pd.DataFrame(issues) if issues else pd.DataFrame([{"Category": "All", "Status": "PASS", "Remarks": "No issues found!"}])
+
+    header_font = Font(bold=True, color="FFFFFF", size=11)
+    header_fill = PatternFill(start_color="1E3A8A", end_color="1E3A8A", fill_type="solid")
+    header_align = Alignment(horizontal="left", vertical="center", wrap_text=True)
+    cell_align = Alignment(horizontal="left", vertical="top", wrap_text=True)
+    thin_border = Border(
+        left=Side(style="thin", color="D1D5DB"),
+        right=Side(style="thin", color="D1D5DB"),
+        top=Side(style="thin", color="D1D5DB"),
+        bottom=Side(style="thin", color="D1D5DB")
+    )
+
+    def format_worksheet(ws, dataframe):
+        ws.row_dimensions[1].height = 26
+        for col_idx, col_name in enumerate(dataframe.columns, start=1):
+            col_letter = get_column_letter(col_idx)
+            header_cell = ws[f"{col_letter}1"]
+            header_cell.font = header_font
+            header_cell.fill = header_fill
+            header_cell.alignment = header_align
+            header_cell.border = thin_border
+
+            max_len = len(str(col_name))
+            for row_idx in range(2, len(dataframe) + 2):
+                cell = ws[f"{col_letter}{row_idx}"]
+                cell.alignment = cell_align
+                cell.border = thin_border
+                val_len = len(str(cell.value)) if cell.value is not None else 0
+                if val_len > max_len:
+                    max_len = val_len
+
+            ws.column_dimensions[col_letter].width = min(max(max_len + 5, 14), 55)
+
+        ws.freeze_panes = "A2"
+
     with pd.ExcelWriter(excel_out_path, engine="openpyxl") as writer:
         df.to_excel(writer, sheet_name="All_Issues_Summary", index=False)
+        format_worksheet(writer.sheets["All_Issues_Summary"], df)
+
         for cat in df["Category"].apply(lambda x: x.split(" - ")[0]).unique():
             sub_df = df[df["Category"].str.startswith(cat)]
-            sub_df.to_excel(writer, sheet_name=re.sub(r'[\\/*?:\[\]]', '', cat)[:30], index=False)
+            s_name = re.sub(r'[\\/*?:\[\]]', '', cat)[:30]
+            sub_df.to_excel(writer, sheet_name=s_name, index=False)
+            format_worksheet(writer.sheets[s_name], sub_df)
 
     return df
