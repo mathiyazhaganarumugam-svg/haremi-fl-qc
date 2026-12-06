@@ -162,15 +162,15 @@ st.markdown("""
         color: #FFFFFF;
     }
 
-    /* Fixed Bottom-Right Tagline */
-    .bottom-right-tagline {
+    /* Fixed Bottom-Left Tagline */
+    .bottom-left-tagline {
         position: fixed;
-        right: 24px;
+        left: 24px;
         bottom: 14px;
         font-size: 13px;
         font-weight: 700;
         color: #1E3A8A;
-        background: rgba(255, 255, 255, 0.9);
+        background: rgba(255, 255, 255, 0.92);
         border: 1px solid #BFDBFE;
         padding: 6px 14px;
         border-radius: 20px;
@@ -193,7 +193,7 @@ HEADER_HTML = (
     '</div>'
 )
 
-TAGLINE_HTML = '<div class="bottom-right-tagline">Smarter Testing. Superior Quality. Faster Delivery.</div>'
+TAGLINE_HTML = '<div class="bottom-left-tagline">Smarter Testing. Superior Quality. Faster Delivery.</div>'
 
 # ==========================================
 # LOGOUT CONFIRMATION DIALOG
