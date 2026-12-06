@@ -6,10 +6,32 @@ from haremi_fl_qc import run_full_qc
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 LOCAL_JAR = os.path.join(BASE_DIR, "epubcheck-5.3.0", "epubcheck.jar")
 CLOUD_JAR = "/opt/epubcheck-5.3.0/epubcheck.jar"
-
 EPUBCHECK_JAR = CLOUD_JAR if os.path.exists(CLOUD_JAR) else LOCAL_JAR
 
 st.set_page_config(page_title="Haremi FL QC Portal", layout="wide")
+
+# ==========================================
+# TEAM PASSWORD PROTECTION
+# ==========================================
+TEAM_PASSWORD = os.environ.get("TEAM_PASSWORD", "Haremi@2026")  # Default password
+
+if "authenticated" not in st.session_state:
+    st.session_state.authenticated = False
+
+if not st.session_state.authenticated:
+    st.title("Haremi Fixed Layout EPUB - QC Portal")
+    pwd = st.text_input("Enter Team Access Password:", type="password")
+    if st.button("Login"):
+        if pwd == TEAM_PASSWORD:
+            st.session_state.authenticated = True
+            st.rerun()
+        else:
+            st.error("Wrong password. Please contact your QC Lead.")
+    st.stop()  # Password correct-ah irundha mattum keela ulla app load aagum
+
+# ==========================================
+# MAIN QC APPLICATION
+# ==========================================
 st.title("Haremi Fixed Layout EPUB - Live QC Tool")
 st.markdown("Input PDF matrum Output EPUB upload panni automatic-ah Excel QC Report download pannunga.")
 
