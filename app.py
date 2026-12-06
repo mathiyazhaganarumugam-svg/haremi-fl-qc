@@ -57,8 +57,8 @@ st.markdown("""
         letter-spacing: -0.3px;
     }
 
-    /* Right-side Logout Popover Button Styling */
-    [data-testid="stPopover"] > button {
+    /* Right-side Logout Button Styling */
+    button[kind="secondary"] {
         background-color: #FFFFFF;
         border: 1px solid #FECACA;
         color: #DC2626;
@@ -68,9 +68,10 @@ st.markdown("""
         padding: 6px 14px;
         box-shadow: 0 2px 6px rgba(220, 38, 38, 0.08);
     }
-    [data-testid="stPopover"] > button:hover {
+    button[kind="secondary"]:hover {
         border-color: #DC2626;
         background-color: #FEF2F2;
+        color: #B91C1C;
     }
 
     /* Grouped Background Container for 7-Module Strip */
@@ -177,6 +178,22 @@ HEADER_HTML = (
 )
 
 # ==========================================
+# LOGOUT CONFIRMATION DIALOG (CLOSES CLEANLY ON 'NO')
+# ==========================================
+@st.dialog("Confirm Logout")
+def confirm_logout_dialog():
+    st.write("Are you sure you want to logout?")
+    y_col, n_col = st.columns(2)
+    with y_col:
+        if st.button("Yes", type="primary", use_container_width=True):
+            for k in ["authenticated", "excel_bytes", "report_name", "epub_name", "fail_count", "check_count", "is_clean", "cat_counts"]:
+                st.session_state.pop(k, None)
+            st.rerun()
+    with n_col:
+        if st.button("No", use_container_width=True):
+            st.rerun()
+
+# ==========================================
 # TEAM PASSWORD LOGIN
 # ==========================================
 TEAM_PASSWORD = os.environ.get("TEAM_PASSWORD", "Haremi@2026")
@@ -202,23 +219,14 @@ if not st.session_state.authenticated:
     st.stop()
 
 # ==========================================
-# HEADER ROW WITH RIGHT-SIDE LOGOUT CONFIRMATION
+# HEADER ROW WITH RIGHT-SIDE LOGOUT BUTTON
 # ==========================================
 h_left, h_center, h_right = st.columns([1.2, 5, 1.2])
 with h_center:
     st.markdown(HEADER_HTML, unsafe_allow_html=True)
 with h_right:
-    with st.popover("Logout", use_container_width=True):
-        st.markdown("**Are you sure you want to logout?**")
-        y_col, n_col = st.columns(2)
-        with y_col:
-            if st.button("Yes", use_container_width=True):
-                for k in ["authenticated", "excel_bytes", "report_name", "epub_name", "fail_count", "check_count", "is_clean", "cat_counts"]:
-                    st.session_state.pop(k, None)
-                st.rerun()
-        with n_col:
-            if st.button("No", use_container_width=True):
-                st.rerun()
+    if st.button("Logout", use_container_width=True):
+        confirm_logout_dialog()
 
 # ==========================================
 # 7-MODULE BENTO STRIP
