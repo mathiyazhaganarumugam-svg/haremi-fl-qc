@@ -11,7 +11,7 @@ EPUBCHECK_JAR = CLOUD_JAR if os.path.exists(CLOUD_JAR) else LOCAL_JAR
 st.set_page_config(page_title="Haremi Fixed Layout EPUB — QC Validator", layout="wide")
 
 # ==========================================
-# COMPACT BLUE BENTO UI CUSTOM CSS
+# CLEAN BLUE BENTO UI CUSTOM CSS
 # ==========================================
 st.markdown("""
 <style>
@@ -19,48 +19,46 @@ st.markdown("""
         background-color: #EFF6FF;
         font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
     }
+    /* Hide Streamlit top bar & footer cleanly without clipping content */
+    [data-testid="stHeader"] {
+        background: transparent;
+        height: 0px;
+    }
+    [data-testid="stToolbar"] {
+        display: none;
+    }
     #MainMenu {visibility: hidden;}
     footer {visibility: hidden;}
     .block-container {
-        padding-top: 1.5rem;
-        padding-bottom: 1.5rem;
+        padding-top: 1.5rem !important;
+        padding-bottom: 1.5rem !important;
     }
 
-    /* Compact Centered Logo + Title Pill Banner */
-    .bento-hero-wrap {
+    /* Clean Centered Title (No Blue Box/Pill) */
+    .clean-title-wrap {
         display: flex;
-        justify-content: center;
-        margin-bottom: 16px;
-    }
-    .bento-hero {
-        background: linear-gradient(135deg, #1E3A8A 0%, #2563EB 100%);
-        color: #FFFFFF;
-        padding: 10px 24px;
-        border-radius: 50px;
-        box-shadow: 0 6px 16px -4px rgba(30, 58, 138, 0.25);
-        display: inline-flex;
         align-items: center;
-        gap: 12px;
+        justify-content: center;
+        gap: 10px;
+        margin-bottom: 18px;
     }
-    .bento-logo {
-        width: 32px;
-        height: 32px;
-        background: rgba(255, 255, 255, 0.16);
-        border: 1px solid rgba(255, 255, 255, 0.3);
-        border-radius: 50%;
+    .clean-logo-icon {
+        width: 30px;
+        height: 30px;
+        background: #1E3A8A;
+        border-radius: 8px;
         display: flex;
         align-items: center;
         justify-content: center;
         flex-shrink: 0;
     }
-    .bento-hero h1 {
+    .clean-title-text {
         margin: 0;
         padding: 0;
-        font-size: 17px;
-        font-weight: 700;
-        letter-spacing: -0.2px;
-        color: #FFFFFF;
-        white-space: nowrap;
+        font-size: 22px;
+        font-weight: 800;
+        color: #1E3A8A;
+        letter-spacing: -0.3px;
     }
 
     /* Grouped Background Container for 7-Module Strip */
@@ -69,7 +67,7 @@ st.markdown("""
         border: 1px solid #BFDBFE;
         border-radius: 16px;
         padding: 14px;
-        margin-bottom: 16px;
+        margin-bottom: 18px;
         box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.8), 0 4px 12px rgba(37, 99, 235, 0.06);
         display: grid;
         grid-template-columns: repeat(7, 1fr);
@@ -82,11 +80,6 @@ st.markdown("""
         padding: 11px 8px;
         text-align: center;
         box-shadow: 0 2px 6px rgba(30, 58, 138, 0.06);
-        transition: transform 0.15s ease;
-    }
-    .check-pill:hover {
-        transform: translateY(-2px);
-        border-color: #60A5FA;
     }
     .check-pill-title {
         font-size: 12px;
@@ -149,28 +142,24 @@ st.markdown("""
         font-size: 14px;
         width: 100%;
         box-shadow: 0 4px 12px rgba(37, 99, 235, 0.3);
-        transition: all 0.2s ease;
     }
     div.stButton > button[kind="primary"]:hover, div.stDownloadButton > button:hover {
-        transform: translateY(-1px);
         box-shadow: 0 6px 18px rgba(37, 99, 235, 0.4);
         color: #FFFFFF;
     }
 </style>
 """, unsafe_allow_html=True)
 
-HERO_HEADER_HTML = (
-    '<div class="bento-hero-wrap">'
-    '<div class="bento-hero">'
-    '<div class="bento-logo">'
-    '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">'
+HEADER_HTML = (
+    '<div class="clean-title-wrap">'
+    '<div class="clean-logo-icon">'
+    '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">'
     '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>'
     '<path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>'
     '<polyline points="9 11 11.5 13.5 16 9"></polyline>'
     '</svg>'
     '</div>'
-    '<h1>Haremi Fixed Layout EPUB — QC Validator</h1>'
-    '</div>'
+    '<div class="clean-title-text">Haremi Fixed Layout EPUB — QC Validator</div>'
     '</div>'
 )
 
@@ -183,7 +172,7 @@ if "authenticated" not in st.session_state:
     st.session_state.authenticated = False
 
 if not st.session_state.authenticated:
-    st.markdown(HERO_HEADER_HTML, unsafe_allow_html=True)
+    st.markdown(HEADER_HTML, unsafe_allow_html=True)
 
     c1, c2, c3 = st.columns([1, 1.4, 1])
     with c2:
@@ -201,7 +190,7 @@ if not st.session_state.authenticated:
 # ==========================================
 # MAIN QC VALIDATOR DASHBOARD
 # ==========================================
-st.markdown(HERO_HEADER_HTML, unsafe_allow_html=True)
+st.markdown(HEADER_HTML, unsafe_allow_html=True)
 
 checks = [
     ("01. Metadata", "ISBN, Title, Lang, Author"),
