@@ -15,12 +15,12 @@ from openpyxl.utils import get_column_letter
 # Pre-compile regex patterns once
 RE_NON_ISBN = re.compile(r'[^0-9X]')
 RE_ISBN_FIND = re.compile(r'(?:ISBN(?:-1[03])?:?\s*)?((?:97[89][- ]?)?[0-9]{1,5}[- ]?[0-9]+[- ]?[0-9]+[- ]?[0-9X])')
-RE_WORDS = re.compile(r'\w+')
+RE_WORDS = re.compile(r'[A-Za-z0-9]+')
 RE_CSS_BLOCK = re.compile(r'([^{]+)\{([^}]+)\}')
 RE_FG_COLOR = re.compile(r'(?<!background-)(?<!-fill-)color\s*:\s*([^;}"\']+)')
 RE_BG_COLOR = re.compile(r'background-color\s*:\s*([^;}"\']+)')
 RE_OPACITY = re.compile(r'opacity\s*:\s*([0-9.]+)')
-RE_MERGED_WORDS = re.compile(r'>([A-Za-z0-9]+)</(?:span|div)><(?:span|div)[^>]*>([A-Za-z0-9]+)<')
+RE_MERGED_TAGS = re.compile(r'>([A-Za-z0-9]+)</(?:span|div|p|a|b|i|em|strong)><(?:span|div|p|a|b|i|em|strong)[^>]*>([A-Za-z0-9]+)<')
 RE_RGB_NUMS = re.compile(r'[\d.]+')
 
 
@@ -262,11 +262,62 @@ def resolve_element_colors(tag_parent, css_rules, page_bg_rgb):
 
     final_bg = bg_rgb if bg_rgb is not None else page_bg_rgb
 
-    # Skip invisible FXL text-selection overlay (white-on-white / black-on-black exact match)
     if fg_rgb == final_bg and fg_rgb in [(255, 255, 255), (0, 0, 0)]:
         return None, None
 
     return fg_rgb, final_bg
+
+
+def check_word_merge_and_split(pdf_tokens, epub_tokens, page_label, log_fn):
+    """
+    Bidirectional check comparing Input PDF words vs Output EPUB words:
+    1. 2 words in PDF merged into 1 word in EPUB (e.g., 'New York' -> 'NewYork')
+    2. 1 word in PDF split into 2 words in EPUB (e.g., 'reading' -> 'read ing')
+    """
+    pdf_lower = [w.lower() for w in pdf_tokens]
+    epub_lower = [w.lower() for w in epub_tokens]
+    pdf_set = set(pdf_lower)
+    epub_set = set(epub_lower)
+
+    reported_pairs = set()
+
+    # Case A: 2 PDF words merged into 1 EPUB word (e.g. 'New' + 'York' -> 'NewYork')
+    for i in range(len(pdf_tokens) - 1):
+        w1, w2 = pdf_tokens[i], pdf_tokens[i + 1]
+        combined_low = (w1 + w2).lower()
+        if len(w1) >= 2 and len(w2) >= 2 and combined_low in epub_set and combined_low not in pdf_set:
+            key = ("merge", combined_low)
+            if key not in reported_pairs:
+                reported_pairs.add(key)
+                log_fn(
+                    "NVDA - Merged Words (2-to-1)",
+                    page_label,
+                    f"{w1} {w2}",
+                    f"{w1}{w2}",
+                    "FAIL",
+                    f"2 words '{w1} {w2}' in PDF merged into single word tag '{w1}{w2}' in EPUB"
+                )
+
+    # Case B: 1 PDF word split into 2 EPUB words (e.g. 'welcome' -> 'wel come')
+    for j in range(len(epub_tokens) - 1):
+        e1, e2 = epub_tokens[j], epub_tokens[j + 1]
+        joined_low = (e1 + e2).lower()
+        # Ignore hyphenation/valid separate words by requiring joined form to exist in PDF and NOT as separate pair in PDF
+        if len(e1) >= 1 and len(e2) >= 1 and joined_low in pdf_set:
+            if e1.lower() not in pdf_set or e2.lower() not in pdf_set:
+                key = ("split", e1.lower(), e2.lower())
+                if key not in reported_pairs:
+                    reported_pairs.add(key)
+                    # Find original casing from PDF
+                    orig_pdf_word = next((w for w in pdf_tokens if w.lower() == joined_low), e1 + e2)
+                    log_fn(
+                        "NVDA - Split Word (1-to-2)",
+                        page_label,
+                        orig_pdf_word,
+                        f"{e1} {e2}",
+                        "FAIL",
+                        f"Single word '{orig_pdf_word}' in PDF split into 2 word tags '{e1} {e2}' in EPUB; NVDA reads separately"
+                    )
 
 
 def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ace_cmd=None, ace_env=None):
@@ -362,14 +413,19 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
         page_epub_tokens = {}
 
         for idx in range(min(len(pdf_doc), len(spine_files))):
-            pdf_tokens = RE_WORDS.findall(pdf_doc[idx].get_text())
+            # Join hyphenated line-breaks in PDF before tokenizing so natural line wraps aren't flagged as split words
+            raw_pdf_txt = re.sub(r'([A-Za-z])-\s*\n\s*([A-Za-z])', r'\1\2', pdf_doc[idx].get_text())
+            pdf_tokens = RE_WORDS.findall(raw_pdf_txt)
             page_pdf_tokens[idx] = pdf_tokens
 
             xhtml_path = os.path.normpath(os.path.join(opf_dir, spine_files[idx])).replace("\\", "/")
             soup = parsed_pages.get(xhtml_path)
             if not soup:
                 continue
-            epub_tokens = RE_WORDS.findall(soup.get_text())
+
+            # Extract text preserving space between block/inline tags so tag splits are detected accurately
+            epub_spaced_txt = " ".join(soup.stripped_strings)
+            epub_tokens = RE_WORDS.findall(epub_spaced_txt)
             page_epub_tokens[idx] = epub_tokens
 
             if len(pdf_tokens) > 0:
@@ -418,7 +474,7 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
                             log("TOC - Page Link", title, f"Page {exp_page}", f"Page {act_page}", "FAIL", "Links to wrong page")
 
         # ==========================================
-        # 4. WCAG 2.1 CONTRAST & 5. NVDA SPEECH / ICON CHECK
+        # 4. WCAG 2.1 CONTRAST & 5. NVDA SPEECH / WORD TAG CHECK
         # ==========================================
         css_rules = {}
         for f in zip_names:
@@ -461,64 +517,20 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
             if not soup:
                 continue
 
-            # 5A. NVDA Merged Words Check
-            for w1, w2 in RE_MERGED_WORDS.findall(raw_html):
-                log("NVDA - Merged Words", f"Page {idx+1} ({sp})", f"{w1} {w2}", f"{w1}{w2}", "FAIL", "Missing space between tags; NVDA merges words")
+            page_label = f"Page {idx+1} ({sp})"
 
-            # 5B. Image Alt & Empty Alt (Skipped Inline Icon) Check
-            for img in soup.find_all("img"):
-                src = img.get("src", "")
-                if not img.has_attr("alt"):
-                    log("NVDA - Image Alt", f"Page {idx+1} ({sp})", "alt attribute", "Missing", "FAIL", f"Image {src} has no alt")
-                elif img.get("alt", "").strip() == "":
-                    prev_txt = img.previous_sibling.strip() if isinstance(img.previous_sibling, str) else ""
-                    next_txt = img.next_sibling.strip() if isinstance(img.next_sibling, str) else ""
-                    parent_txt = img.parent.get_text(strip=True) if img.parent else ""
-                    if prev_txt or next_txt or parent_txt:
-                        log(
-                            "NVDA - Skipped Inline Icon",
-                            f"Page {idx+1} ({sp})",
-                            "Descriptive alt text",
-                            'alt="" (Empty)',
-                            "FAIL",
-                            f"Inline icon '{src}' between text has empty alt=''; NVDA skips reading it"
-                        )
+            # 5A. Adjacent Tag Without Space (Direct HTML level merge)
+            for w1, w2 in RE_MERGED_TAGS.findall(raw_html):
+                log("NVDA - Merged Words (2-to-1)", page_label, f"{w1} {w2}", f"{w1}{w2}", "FAIL", "Missing space between adjacent tags; NVDA merges 2 words into 1")
 
-            # 5C. Inline SVG & Empty Glyph/Icon Tag Check
-            for svg in soup.find_all("svg"):
-                has_label = svg.get("aria-label") or svg.get("aria-labelledby") or svg.find("title")
-                parent_txt = svg.parent.get_text(strip=True) if svg.parent else ""
-                if not has_label and parent_txt:
-                    log(
-                        "NVDA - Skipped SVG Icon",
-                        f"Page {idx+1} ({sp})",
-                        "aria-label or <title>",
-                        "Unlabeled <svg>",
-                        "FAIL",
-                        "Inline SVG icon next to text has no accessible label; NVDA skips it"
-                    )
-
-            for icon_tag in soup.find_all(["span", "i"]):
-                if not icon_tag.get_text(strip=True) and not icon_tag.find(["img", "svg"]):
-                    cls_str = " ".join(icon_tag.get("class") or []).lower()
-                    style_str = icon_tag.get("style", "").lower()
-                    if ("icon" in cls_str or "char" in cls_str or "glyph" in cls_str or "background-image" in style_str):
-                        if not icon_tag.get("aria-label"):
-                            log(
-                                "NVDA - Skipped Glyph/Icon",
-                                f"Page {idx+1} ({sp})",
-                                "aria-label attribute",
-                                f"Empty <{icon_tag.name}>",
-                                "FAIL",
-                                f"Empty icon element ({cls_str or 'inline style'}) has no aria-label; NVDA skips it"
-                            )
-
-            # 5D. Missing Inline Letter / Icon Between Words (Present in PDF, Flattened/Omitted in EPUB)
+            # 5B. PDF vs EPUB Word Merge (2-to-1) & Word Split (1-to-2) Check
             if idx < len(pdf_doc):
                 pdf_tokens = page_pdf_tokens.get(idx, [])
                 epub_tokens = page_epub_tokens.get(idx, [])
-                epub_token_set = set(t.lower() for t in epub_tokens)
+                check_word_merge_and_split(pdf_tokens, epub_tokens, page_label, log)
 
+                # 5C. Missing Inline Letter / Icon Between Words
+                epub_token_set = set(t.lower() for t in epub_tokens)
                 for t_i in range(1, len(pdf_tokens) - 1):
                     mid_tok = pdf_tokens[t_i]
                     if len(mid_tok) <= 2 and mid_tok.lower() not in epub_token_set:
@@ -527,7 +539,7 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
                         if prev_w.lower() in epub_token_set and next_w.lower() in epub_token_set:
                             log(
                                 "NVDA - Missing Inline Letter/Icon",
-                                f"Page {idx+1} ({sp})",
+                                page_label,
                                 f"{prev_w} [{mid_tok}] {next_w}",
                                 f"{prev_w} {next_w}",
                                 "FAIL",
@@ -547,14 +559,62 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
                 if pdf_small_icons > 0 and len(epub_accessible_imgs) < pdf_small_icons:
                     log(
                         "NVDA - Missing Icon Markup",
-                        f"Page {idx+1} ({sp})",
+                        page_label,
                         f"{pdf_small_icons} inline icon(s) from PDF",
                         f"{len(epub_accessible_imgs)} accessible <img> in EPUB",
                         "FAIL",
                         "Inline icon(s) from PDF were flattened into background without <img>/alt code; NVDA cannot read them"
                     )
 
-            # 4. WCAG 2.1 Contrast Check (Actual PDF background sampling + CSS foreground)
+            # 5D. Image Alt & Empty Alt (Skipped Inline Icon) Check
+            for img in soup.find_all("img"):
+                src = img.get("src", "")
+                if not img.has_attr("alt"):
+                    log("NVDA - Image Alt", page_label, "alt attribute", "Missing", "FAIL", f"Image {src} has no alt")
+                elif img.get("alt", "").strip() == "":
+                    prev_txt = img.previous_sibling.strip() if isinstance(img.previous_sibling, str) else ""
+                    next_txt = img.next_sibling.strip() if isinstance(img.next_sibling, str) else ""
+                    parent_txt = img.parent.get_text(strip=True) if img.parent else ""
+                    if prev_txt or next_txt or parent_txt:
+                        log(
+                            "NVDA - Skipped Inline Icon",
+                            page_label,
+                            "Descriptive alt text",
+                            'alt="" (Empty)',
+                            "FAIL",
+                            f"Inline icon '{src}' between text has empty alt=''; NVDA skips reading it"
+                        )
+
+            # 5E. Inline SVG & Empty Glyph/Icon Tag Check
+            for svg in soup.find_all("svg"):
+                has_label = svg.get("aria-label") or svg.get("aria-labelledby") or svg.find("title")
+                parent_txt = svg.parent.get_text(strip=True) if svg.parent else ""
+                if not has_label and parent_txt:
+                    log(
+                        "NVDA - Skipped SVG Icon",
+                        page_label,
+                        "aria-label or <title>",
+                        "Unlabeled <svg>",
+                        "FAIL",
+                        "Inline SVG icon next to text has no accessible label; NVDA skips it"
+                    )
+
+            for icon_tag in soup.find_all(["span", "i"]):
+                if not icon_tag.get_text(strip=True) and not icon_tag.find(["img", "svg"]):
+                    cls_str = " ".join(icon_tag.get("class") or []).lower()
+                    style_str = icon_tag.get("style", "").lower()
+                    if ("icon" in cls_str or "char" in cls_str or "glyph" in cls_str or "background-image" in style_str):
+                        if not icon_tag.get("aria-label"):
+                            log(
+                                "NVDA - Skipped Glyph/Icon",
+                                page_label,
+                                "aria-label attribute",
+                                f"Empty <{icon_tag.name}>",
+                                "FAIL",
+                                f"Empty icon element ({cls_str or 'inline style'}) has no aria-label; NVDA skips it"
+                            )
+
+            # 4. WCAG 2.1 Contrast Check
             page_bg_rgb = get_page_dominant_bg(pdf_doc[idx]) if idx < len(pdf_doc) else (255, 255, 255)
             for tag in soup.find_all(string=True):
                 txt = tag.strip()
@@ -573,7 +633,7 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
                 if ratio < 4.5:
                     log(
                         "WCAG 2.1 Contrast",
-                        f"Page {idx+1} ({sp})",
+                        page_label,
                         ">= 4.5:1",
                         f"{ratio:.2f}:1",
                         "FAIL",
