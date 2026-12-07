@@ -22,8 +22,6 @@ RE_BG_COLOR = re.compile(r'background-color\s*:\s*([^;}"\']+)')
 RE_OPACITY = re.compile(r'opacity\s*:\s*([0-9.]+)')
 RE_MERGED_WORDS = re.compile(r'>([A-Za-z0-9]+)</(?:span|div)><(?:span|div)[^>]*>([A-Za-z0-9]+)<')
 RE_RGB_NUMS = re.compile(r'[\d.]+')
-RE_POS_LEFT = re.compile(r'left\s*:\s*([0-9.]+)(px|pt|%)?')
-RE_POS_TOP = re.compile(r'top\s*:\s*([0-9.]+)(px|pt|%)?')
 
 
 def parse_color(color_str):
@@ -182,7 +180,7 @@ def run_ace_task(ace_cmd, epub_path, work_dir, env):
 
 
 def get_page_dominant_bg(pdf_page):
-    """Sample corner/margin pixels of rendered PDF page to detect actual page background color."""
+    """Sample corner pixels of rendered PDF page to detect actual page background color."""
     try:
         pix = pdf_page.get_pixmap(dpi=36)
         w, h = pix.width, pix.height
@@ -194,7 +192,6 @@ def get_page_dominant_bg(pdf_page):
             pix.pixel(2, h - 3)[:3],
             pix.pixel(w - 3, h - 3)[:3],
         ]
-        # Return most common corner RGB
         return max(set(samples), key=samples.count)
     except Exception:
         return (255, 255, 255)
@@ -204,7 +201,7 @@ def resolve_element_colors(tag_parent, css_rules, page_bg_rgb):
     """
     Walk up parent chain to resolve foreground & background colors.
     Skips invisible/transparent overlay layers (opacity:0, transparent fill).
-    Falls back to actual sampled page background RGB instead of blind white.
+    Falls back to actual sampled page background RGB.
     """
     fg_rgb = None
     bg_rgb = None
@@ -260,14 +257,12 @@ def resolve_element_colors(tag_parent, css_rules, page_bg_rgb):
             break
         curr = curr.parent
 
-    # Only validate elements that actually define a foreground color in CSS/inline style
     if not has_explicit_fg:
         return None, None
 
     final_bg = bg_rgb if bg_rgb is not None else page_bg_rgb
 
-    # If fg == bg exactly (e.g. white text on white background) AND page has raster image,
-    # it's an invisible FXL text-selection layer — skip false positive
+    # Skip invisible FXL text-selection overlay (white-on-white / black-on-black exact match)
     if fg_rgb == final_bg and fg_rgb in [(255, 255, 255), (0, 0, 0)]:
         return None, None
 
@@ -358,23 +353,29 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
                 parsed_pages[x_path] = BeautifulSoup(raw_html, "lxml")
 
         # ==========================================
-        # 2. PAGINATION CHECK
+        # 2. PAGINATION & MISSING CONTENT CHECK
         # ==========================================
         if len(pdf_doc) != len(spine_files):
             log("Pagination - Count", "Spine", f"{len(pdf_doc)} Pages", f"{len(spine_files)} XHTMLs", "FAIL", "Page count mismatch")
 
+        page_pdf_tokens = {}
+        page_epub_tokens = {}
+
         for idx in range(min(len(pdf_doc), len(spine_files))):
-            pdf_words = RE_WORDS.findall(pdf_doc[idx].get_text().lower())
+            pdf_tokens = RE_WORDS.findall(pdf_doc[idx].get_text())
+            page_pdf_tokens[idx] = pdf_tokens
+
             xhtml_path = os.path.normpath(os.path.join(opf_dir, spine_files[idx])).replace("\\", "/")
             soup = parsed_pages.get(xhtml_path)
             if not soup:
                 continue
-            epub_words = RE_WORDS.findall(soup.get_text().lower())
+            epub_tokens = RE_WORDS.findall(soup.get_text())
+            page_epub_tokens[idx] = epub_tokens
 
-            if len(pdf_words) > 0:
-                diff = abs(len(pdf_words) - len(epub_words)) / len(pdf_words)
+            if len(pdf_tokens) > 0:
+                diff = abs(len(pdf_tokens) - len(epub_tokens)) / len(pdf_tokens)
                 if diff > 0.15:
-                    log("Pagination - Content", f"Page {idx+1} ({spine_files[idx]})", f"~{len(pdf_words)} words", f"~{len(epub_words)} words", "FAIL", f"{int(diff*100)}% content difference")
+                    log("Pagination - Content", f"Page {idx+1} ({spine_files[idx]})", f"~{len(pdf_tokens)} words", f"~{len(epub_tokens)} words", "FAIL", f"{int(diff*100)}% content difference")
 
         # ==========================================
         # 3. TOC CONTENT & NAVIGATION CHECK
@@ -417,7 +418,7 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
                             log("TOC - Page Link", title, f"Page {exp_page}", f"Page {act_page}", "FAIL", "Links to wrong page")
 
         # ==========================================
-        # 4. WCAG 2.1 CONTRAST & 5. NVDA WORD-BY-WORD CHECK
+        # 4. WCAG 2.1 CONTRAST & 5. NVDA SPEECH / ICON CHECK
         # ==========================================
         css_rules = {}
         for f in zip_names:
@@ -460,16 +461,100 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
             if not soup:
                 continue
 
-            # NVDA Merged Words Check
+            # 5A. NVDA Merged Words Check
             for w1, w2 in RE_MERGED_WORDS.findall(raw_html):
                 log("NVDA - Merged Words", f"Page {idx+1} ({sp})", f"{w1} {w2}", f"{w1}{w2}", "FAIL", "Missing space between tags; NVDA merges words")
 
-            # Image Alt Check
+            # 5B. Image Alt & Empty Alt (Skipped Inline Icon) Check
             for img in soup.find_all("img"):
+                src = img.get("src", "")
                 if not img.has_attr("alt"):
-                    log("NVDA - Image Alt", f"Page {idx+1} ({sp})", "alt attribute", "Missing", "FAIL", f"Image {img.get('src')} has no alt")
+                    log("NVDA - Image Alt", f"Page {idx+1} ({sp})", "alt attribute", "Missing", "FAIL", f"Image {src} has no alt")
+                elif img.get("alt", "").strip() == "":
+                    prev_txt = img.previous_sibling.strip() if isinstance(img.previous_sibling, str) else ""
+                    next_txt = img.next_sibling.strip() if isinstance(img.next_sibling, str) else ""
+                    parent_txt = img.parent.get_text(strip=True) if img.parent else ""
+                    if prev_txt or next_txt or parent_txt:
+                        log(
+                            "NVDA - Skipped Inline Icon",
+                            f"Page {idx+1} ({sp})",
+                            "Descriptive alt text",
+                            'alt="" (Empty)',
+                            "FAIL",
+                            f"Inline icon '{src}' between text has empty alt=''; NVDA skips reading it"
+                        )
 
-            # WCAG 2.1 Contrast Check (Using actual page background + CSS foreground)
+            # 5C. Inline SVG & Empty Glyph/Icon Tag Check
+            for svg in soup.find_all("svg"):
+                has_label = svg.get("aria-label") or svg.get("aria-labelledby") or svg.find("title")
+                parent_txt = svg.parent.get_text(strip=True) if svg.parent else ""
+                if not has_label and parent_txt:
+                    log(
+                        "NVDA - Skipped SVG Icon",
+                        f"Page {idx+1} ({sp})",
+                        "aria-label or <title>",
+                        "Unlabeled <svg>",
+                        "FAIL",
+                        "Inline SVG icon next to text has no accessible label; NVDA skips it"
+                    )
+
+            for icon_tag in soup.find_all(["span", "i"]):
+                if not icon_tag.get_text(strip=True) and not icon_tag.find(["img", "svg"]):
+                    cls_str = " ".join(icon_tag.get("class") or []).lower()
+                    style_str = icon_tag.get("style", "").lower()
+                    if ("icon" in cls_str or "char" in cls_str or "glyph" in cls_str or "background-image" in style_str):
+                        if not icon_tag.get("aria-label"):
+                            log(
+                                "NVDA - Skipped Glyph/Icon",
+                                f"Page {idx+1} ({sp})",
+                                "aria-label attribute",
+                                f"Empty <{icon_tag.name}>",
+                                "FAIL",
+                                f"Empty icon element ({cls_str or 'inline style'}) has no aria-label; NVDA skips it"
+                            )
+
+            # 5D. Missing Inline Letter / Icon Between Words (Present in PDF, Flattened/Omitted in EPUB)
+            if idx < len(pdf_doc):
+                pdf_tokens = page_pdf_tokens.get(idx, [])
+                epub_tokens = page_epub_tokens.get(idx, [])
+                epub_token_set = set(t.lower() for t in epub_tokens)
+
+                for t_i in range(1, len(pdf_tokens) - 1):
+                    mid_tok = pdf_tokens[t_i]
+                    if len(mid_tok) <= 2 and mid_tok.lower() not in epub_token_set:
+                        prev_w = pdf_tokens[t_i - 1]
+                        next_w = pdf_tokens[t_i + 1]
+                        if prev_w.lower() in epub_token_set and next_w.lower() in epub_token_set:
+                            log(
+                                "NVDA - Missing Inline Letter/Icon",
+                                f"Page {idx+1} ({sp})",
+                                f"{prev_w} [{mid_tok}] {next_w}",
+                                f"{prev_w} {next_w}",
+                                "FAIL",
+                                f"Letter/icon '{mid_tok}' between '{prev_w}' and '{next_w}' in PDF is missing in EPUB code (NVDA skips it)"
+                            )
+
+                pdf_small_icons = 0
+                for img_info in pdf_doc[idx].get_images(full=True):
+                    w_px, h_px = img_info[2], img_info[3]
+                    if 8 <= w_px <= 120 and 8 <= h_px <= 120:
+                        pdf_small_icons += 1
+
+                epub_accessible_imgs = [
+                    im for im in soup.find_all("img")
+                    if im.get("alt", "").strip() != ""
+                ]
+                if pdf_small_icons > 0 and len(epub_accessible_imgs) < pdf_small_icons:
+                    log(
+                        "NVDA - Missing Icon Markup",
+                        f"Page {idx+1} ({sp})",
+                        f"{pdf_small_icons} inline icon(s) from PDF",
+                        f"{len(epub_accessible_imgs)} accessible <img> in EPUB",
+                        "FAIL",
+                        "Inline icon(s) from PDF were flattened into background without <img>/alt code; NVDA cannot read them"
+                    )
+
+            # 4. WCAG 2.1 Contrast Check (Actual PDF background sampling + CSS foreground)
             page_bg_rgb = get_page_dominant_bg(pdf_doc[idx]) if idx < len(pdf_doc) else (255, 255, 255)
             for tag in soup.find_all(string=True):
                 txt = tag.strip()
