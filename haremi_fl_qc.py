@@ -12,7 +12,7 @@ import webcolors
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 
-# Pre-compile regex patterns once (Massive speedup inside loops)
+# Pre-compile regex patterns once
 RE_NON_ISBN = re.compile(r'[^0-9X]')
 RE_ISBN_FIND = re.compile(r'(?:ISBN(?:-1[03])?:?\s*)?((?:97[89][- ]?)?[0-9]{1,5}[- ]?[0-9]+[- ]?[0-9]+[- ]?[0-9X])')
 RE_WORDS = re.compile(r'\w+')
@@ -52,7 +52,7 @@ def contrast_ratio(rgb1, rgb2):
 
 
 def ensure_external_tools(epubcheck_jar):
-    """Ensure EPUBCheck & DAISY Ace are ready once and reused."""
+    """Download/install EPUBCheck & DAISY Ace once and cache paths."""
     if not os.path.exists(epubcheck_jar):
         cached_jar = "/tmp/epubcheck-5.3.0/epubcheck.jar"
         if not os.path.exists(cached_jar):
@@ -97,7 +97,6 @@ def run_epubcheck_task(epubcheck_jar, epub_path, work_dir):
         return [("EPUBCheck 5.3.0", "System", "JAR File", "Missing", "ERROR", "EPUBCheck JAR not found")]
 
     ec_json = os.path.join(work_dir, "epubcheck.json")
-    # -Xmx512m prevents Java from eating all 1GB RAM on Streamlit Cloud
     res = subprocess.run(
         ["java", "-Xmx512m", "-jar", epubcheck_jar, epub_path, "--json", ec_json],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE
@@ -154,7 +153,7 @@ def run_ace_task(ace_cmd, epub_path, work_dir, env):
     return results
 
 
-def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir):
+def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ace_cmd=None, ace_env=None):
     issues = []
 
     def log(category, location, expected, actual, status="FAIL", remarks=""):
@@ -167,18 +166,19 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir):
             "Remarks": remarks
         })
 
-    # Setup tools & kick off EPUBCheck + DAISY Ace in background threads immediately!
-    try:
-        epubcheck_jar, ace_cmd, env = ensure_external_tools(epubcheck_jar)
-    except Exception as e:
-        log("System Setup", "Tools", "Download/Install", str(e), "ERROR", "Tool setup failed")
-        ace_cmd, env = "ace", os.environ.copy()
+    if not ace_cmd or not ace_env:
+        try:
+            epubcheck_jar, ace_cmd, ace_env = ensure_external_tools(epubcheck_jar)
+        except Exception as e:
+            log("System Setup", "Tools", "Download/Install", str(e), "ERROR", "Tool setup failed")
+            ace_cmd, ace_env = "ace", os.environ.copy()
 
+    # Launch EPUBCheck & DAISY Ace in background threads immediately
     executor = ThreadPoolExecutor(max_workers=2)
     future_ec = executor.submit(run_epubcheck_task, epubcheck_jar, epub_path, work_dir)
-    future_ace = executor.submit(run_ace_task, ace_cmd, epub_path, work_dir, env)
+    future_ace = executor.submit(run_ace_task, ace_cmd, epub_path, work_dir, ace_env)
 
-    # Meanwhile, run Python checks (Steps 1 to 5) concurrently!
+    # Run Python checks (Steps 1-5) concurrently
     pdf_doc = fitz.open(pdf_path)
 
     with zipfile.ZipFile(epub_path, "r") as epub_zip:
