@@ -1,7 +1,7 @@
 import os
 import tempfile
 import streamlit as st
-from haremi_fl_qc import run_full_qc
+from haremi_fl_qc import run_full_qc, ensure_external_tools
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 LOCAL_JAR = os.path.join(BASE_DIR, "epubcheck-5.3.0", "epubcheck.jar")
@@ -9,6 +9,18 @@ CLOUD_JAR = "/opt/epubcheck-5.3.0/epubcheck.jar"
 EPUBCHECK_JAR = CLOUD_JAR if os.path.exists(CLOUD_JAR) else LOCAL_JAR
 
 st.set_page_config(page_title="Haremi Fixed Layout EPUB — QC Validator", layout="wide")
+
+
+# ==========================================
+# PRE-CACHE EXTERNAL TOOLS ONCE PER SERVER BOOT
+# ==========================================
+@st.cache_resource(show_spinner=False)
+def init_qc_tools(jar_path):
+    try:
+        return ensure_external_tools(jar_path)
+    except Exception:
+        return jar_path, "ace", os.environ.copy()
+
 
 # ==========================================
 # CLEAN BLUE BENTO UI CUSTOM CSS
@@ -195,6 +207,7 @@ HEADER_HTML = (
 
 TAGLINE_HTML = '<div class="bottom-left-tagline">Smarter Testing. Superior Quality. Faster Delivery.</div>'
 
+
 # ==========================================
 # LOGOUT CONFIRMATION DIALOG
 # ==========================================
@@ -210,6 +223,7 @@ def confirm_logout_dialog():
     with n_col:
         if st.button("No", use_container_width=True):
             st.rerun()
+
 
 # ==========================================
 # TEAM PASSWORD LOGIN
@@ -236,6 +250,9 @@ if not st.session_state.authenticated:
         st.markdown('</div>', unsafe_allow_html=True)
     st.markdown(TAGLINE_HTML, unsafe_allow_html=True)
     st.stop()
+
+# Warm up EPUBCheck & DAISY Ace quietly once logged in
+cached_jar, cached_ace_cmd, cached_env = init_qc_tools(EPUBCHECK_JAR)
 
 # ==========================================
 # HEADER ROW WITH RIGHT-SIDE LOGOUT BUTTON
@@ -286,19 +303,28 @@ if st.button("Run QC Validation", type="primary"):
     if not pdf_file or not epub_file:
         st.warning("Please upload both Input PDF and Output EPUB files.")
     else:
-        with st.spinner("Running 7-Point QC & Accessibility Audit..."):
+        with st.spinner("Running 7-Point QC & Accessibility Audit in parallel..."):
             with tempfile.TemporaryDirectory() as tmpdir:
                 pdf_path = os.path.join(tmpdir, pdf_file.name)
                 epub_path = os.path.join(tmpdir, epub_file.name)
                 report_name = f"{os.path.splitext(epub_file.name)[0]}_QC_Report.xlsx"
                 excel_path = os.path.join(tmpdir, report_name)
 
+                # Zero-copy memory buffer write (Fast & Low RAM)
                 with open(pdf_path, "wb") as f:
-                    f.write(pdf_file.read())
+                    f.write(pdf_file.getbuffer())
                 with open(epub_path, "wb") as f:
-                    f.write(epub_file.read())
+                    f.write(epub_file.getbuffer())
 
-                df = run_full_qc(pdf_path, epub_path, EPUBCHECK_JAR, excel_path, tmpdir)
+                df = run_full_qc(
+                    pdf_path,
+                    epub_path,
+                    cached_jar,
+                    excel_path,
+                    tmpdir,
+                    ace_cmd=cached_ace_cmd,
+                    ace_env=cached_env
+                )
 
                 with open(excel_path, "rb") as f:
                     st.session_state["excel_bytes"] = f.read()
