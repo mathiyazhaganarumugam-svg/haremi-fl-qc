@@ -2,3 +2,4 @@ default-jre
 nodejs
 npm
 chromium
+dbus-x11
