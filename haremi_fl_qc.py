@@ -22,6 +22,8 @@ RE_BG_COLOR = re.compile(r'background-color\s*:\s*([^;}"\']+)')
 RE_OPACITY = re.compile(r'opacity\s*:\s*([0-9.]+)')
 RE_MERGED_WORDS = re.compile(r'>([A-Za-z0-9]+)</(?:span|div)><(?:span|div)[^>]*>([A-Za-z0-9]+)<')
 RE_RGB_NUMS = re.compile(r'[\d.]+')
+RE_POS_LEFT = re.compile(r'left\s*:\s*([0-9.]+)(px|pt|%)?')
+RE_POS_TOP = re.compile(r'top\s*:\s*([0-9.]+)(px|pt|%)?')
 
 
 def parse_color(color_str):
@@ -43,7 +45,7 @@ def parse_color(color_str):
             return (rgb.red, rgb.green, rgb.blue)
         elif color_str.startswith("rgb"):
             nums = [float(x) for x in RE_RGB_NUMS.findall(color_str)]
-            if len(nums) >= 4 and nums[3] <= 0.05:  # transparent rgba
+            if len(nums) >= 4 and nums[3] <= 0.05:
                 return None
             if len(nums) >= 3:
                 return (int(nums[0]), int(nums[1]), int(nums[2]))
@@ -147,7 +149,6 @@ def run_epubcheck_task(epubcheck_jar, epub_path, work_dir):
 def run_ace_task(ace_cmd, epub_path, work_dir, env):
     results = []
     ace_dir = os.path.join(work_dir, "ace_out")
-
     run_env = env.copy()
     run_env["DBUS_SESSION_BUS_ADDRESS"] = "/dev/null"
 
@@ -180,23 +181,43 @@ def run_ace_task(ace_cmd, epub_path, work_dir, env):
     return results
 
 
-def resolve_element_colors(tag_parent, css_rules, has_bg_image):
+def get_page_dominant_bg(pdf_page):
+    """Sample corner/margin pixels of rendered PDF page to detect actual page background color."""
+    try:
+        pix = pdf_page.get_pixmap(dpi=36)
+        w, h = pix.width, pix.height
+        if w < 10 or h < 10:
+            return (255, 255, 255)
+        samples = [
+            pix.pixel(2, 2)[:3],
+            pix.pixel(w - 3, 2)[:3],
+            pix.pixel(2, h - 3)[:3],
+            pix.pixel(w - 3, h - 3)[:3],
+        ]
+        # Return most common corner RGB
+        return max(set(samples), key=samples.count)
+    except Exception:
+        return (255, 255, 255)
+
+
+def resolve_element_colors(tag_parent, css_rules, page_bg_rgb):
     """
     Walk up parent chain to resolve foreground & background colors.
-    Returns (fg_rgb, bg_rgb) or (None, None) if element is an invisible FXL overlay
-    or sits over a raster background image without explicit CSS background-color.
+    Skips invisible/transparent overlay layers (opacity:0, transparent fill).
+    Falls back to actual sampled page background RGB instead of blind white.
     """
     fg_rgb = None
     bg_rgb = None
+    has_explicit_fg = False
     curr = tag_parent
 
     while curr and getattr(curr, "name", None) not in [None, "[document]"]:
         style = curr.get("style", "").lower()
         if style:
-            # Skip hidden / transparent overlay text common in Fixed Layout EPUBs
-            if "display:none" in style.replace(" ", "") or "visibility:hidden" in style.replace(" ", ""):
+            compact = style.replace(" ", "")
+            if "display:none" in compact or "visibility:hidden" in compact:
                 return None, None
-            if "-webkit-text-fill-color:transparent" in style.replace(" ", ""):
+            if "-webkit-text-fill-color:transparent" in compact or "color:transparent" in compact:
                 return None, None
             op_m = RE_OPACITY.search(style)
             if op_m and float(op_m.group(1)) <= 0.05:
@@ -206,6 +227,8 @@ def resolve_element_colors(tag_parent, css_rules, has_bg_image):
                 fg_m = RE_FG_COLOR.search(style)
                 if fg_m:
                     fg_rgb = parse_color(fg_m.group(1))
+                    if fg_rgb:
+                        has_explicit_fg = True
             if bg_rgb is None:
                 bg_m = RE_BG_COLOR.search(style)
                 if bg_m:
@@ -219,6 +242,7 @@ def resolve_element_colors(tag_parent, css_rules, has_bg_image):
                     return None, None
                 if fg_rgb is None and rule["fg"]:
                     fg_rgb = rule["fg"]
+                    has_explicit_fg = True
                 if bg_rgb is None and rule["bg"]:
                     bg_rgb = rule["bg"]
 
@@ -228,6 +252,7 @@ def resolve_element_colors(tag_parent, css_rules, has_bg_image):
                 return None, None
             if fg_rgb is None and tag_rule["fg"]:
                 fg_rgb = tag_rule["fg"]
+                has_explicit_fg = True
             if bg_rgb is None and tag_rule["bg"]:
                 bg_rgb = tag_rule["bg"]
 
@@ -235,12 +260,18 @@ def resolve_element_colors(tag_parent, css_rules, has_bg_image):
             break
         curr = curr.parent
 
-    # In Fixed Layout EPUBs, if page has a background image and text has no explicit CSS background-color,
-    # comparing against assumed white (255,255,255) causes false positives (e.g., white/light text on dark image or hidden OCR text)
-    if has_bg_image and bg_rgb is None:
+    # Only validate elements that actually define a foreground color in CSS/inline style
+    if not has_explicit_fg:
         return None, None
 
-    return fg_rgb or (0, 0, 0), bg_rgb or (255, 255, 255)
+    final_bg = bg_rgb if bg_rgb is not None else page_bg_rgb
+
+    # If fg == bg exactly (e.g. white text on white background) AND page has raster image,
+    # it's an invisible FXL text-selection layer — skip false positive
+    if fg_rgb == final_bg and fg_rgb in [(255, 255, 255), (0, 0, 0)]:
+        return None, None
+
+    return fg_rgb, final_bg
 
 
 def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ace_cmd=None, ace_env=None):
@@ -399,6 +430,7 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
                         "display:none" in body_compact
                         or "visibility:hidden" in body_compact
                         or "-webkit-text-fill-color:transparent" in body_compact
+                        or "color:transparent" in body_compact
                     )
                     op_m = RE_OPACITY.search(body_low)
                     if op_m and float(op_m.group(1)) <= 0.05:
@@ -437,14 +469,14 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
                 if not img.has_attr("alt"):
                     log("NVDA - Image Alt", f"Page {idx+1} ({sp})", "alt attribute", "Missing", "FAIL", f"Image {img.get('src')} has no alt")
 
-            # WCAG 2.1 Contrast Check (Skips invisible FXL OCR overlays & unbacked image layers)
-            has_bg_image = bool(soup.find("img"))
+            # WCAG 2.1 Contrast Check (Using actual page background + CSS foreground)
+            page_bg_rgb = get_page_dominant_bg(pdf_doc[idx]) if idx < len(pdf_doc) else (255, 255, 255)
             for tag in soup.find_all(string=True):
                 txt = tag.strip()
                 if not txt or tag.parent.name in ["style", "script", "title"]:
                     continue
 
-                fg_rgb, bg_rgb = resolve_element_colors(tag.parent, css_rules, has_bg_image)
+                fg_rgb, bg_rgb = resolve_element_colors(tag.parent, css_rules, page_bg_rgb)
                 if fg_rgb is None or bg_rgb is None:
                     continue
 
