@@ -4,12 +4,23 @@ import json
 import zipfile
 import subprocess
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 import fitz  # PyMuPDF
 import pandas as pd
 from bs4 import BeautifulSoup
 import webcolors
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
+
+# Pre-compile regex patterns once (Massive speedup inside loops)
+RE_NON_ISBN = re.compile(r'[^0-9X]')
+RE_ISBN_FIND = re.compile(r'(?:ISBN(?:-1[03])?:?\s*)?((?:97[89][- ]?)?[0-9]{1,5}[- ]?[0-9]+[- ]?[0-9]+[- ]?[0-9X])')
+RE_WORDS = re.compile(r'\w+')
+RE_CSS_BLOCK = re.compile(r'([^{]+)\{([^}]+)\}')
+RE_FG_COLOR = re.compile(r'(?<!background-)color\s*:\s*([^;]+)')
+RE_BG_COLOR = re.compile(r'background-color\s*:\s*([^;]+)')
+RE_MERGED_WORDS = re.compile(r'>([A-Za-z0-9]+)</(?:span|div)><(?:span|div)[^>]*>([A-Za-z0-9]+)<')
+RE_RGB_NUMS = re.compile(r'\d+')
 
 
 def parse_color(color_str):
@@ -18,7 +29,7 @@ def parse_color(color_str):
         if color_str.startswith("#"):
             return webcolors.hex_to_rgb(color_str)
         elif color_str.startswith("rgb"):
-            nums = [int(x) for x in re.findall(r'\d+', color_str)[:3]]
+            nums = [int(x) for x in RE_RGB_NUMS.findall(color_str)[:3]]
             return tuple(nums)
         else:
             return webcolors.name_to_rgb(color_str)
@@ -40,6 +51,109 @@ def contrast_ratio(rgb1, rgb2):
     return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
 
 
+def ensure_external_tools(epubcheck_jar):
+    """Ensure EPUBCheck & DAISY Ace are ready once and reused."""
+    if not os.path.exists(epubcheck_jar):
+        cached_jar = "/tmp/epubcheck-5.3.0/epubcheck.jar"
+        if not os.path.exists(cached_jar):
+            zip_tmp = "/tmp/epubcheck-5.3.0.zip"
+            urllib.request.urlretrieve(
+                "https://github.com/w3c/epubcheck/releases/download/v5.3.0/epubcheck-5.3.0.zip",
+                zip_tmp
+            )
+            with zipfile.ZipFile(zip_tmp, "r") as zf:
+                zf.extractall("/tmp/")
+        if os.path.exists(cached_jar):
+            epubcheck_jar = cached_jar
+
+    ace_cmd = "ace"
+    env = os.environ.copy()
+    env["PUPPETEER_SKIP_CHROMIUM_DOWNLOAD"] = "true"
+    for chrom_path in ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"]:
+        if os.path.exists(chrom_path):
+            env["PUPPETEER_EXECUTABLE_PATH"] = chrom_path
+            break
+
+    try:
+        subprocess.run(["ace", "--version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, env=env)
+    except Exception:
+        local_npm_dir = "/tmp/daisy_ace_pkg"
+        local_ace_bin = os.path.join(local_npm_dir, "node_modules", ".bin", "ace")
+        if not os.path.exists(local_ace_bin):
+            os.makedirs(local_npm_dir, exist_ok=True)
+            subprocess.run(
+                ["npm", "install", "--no-save", "--no-audit", "--no-fund", "--prefix", local_npm_dir, "@daisy/ace"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env
+            )
+        if os.path.exists(local_ace_bin):
+            ace_cmd = local_ace_bin
+
+    return epubcheck_jar, ace_cmd, env
+
+
+def run_epubcheck_task(epubcheck_jar, epub_path, work_dir):
+    results = []
+    if not os.path.exists(epubcheck_jar):
+        return [("EPUBCheck 5.3.0", "System", "JAR File", "Missing", "ERROR", "EPUBCheck JAR not found")]
+
+    ec_json = os.path.join(work_dir, "epubcheck.json")
+    # -Xmx512m prevents Java from eating all 1GB RAM on Streamlit Cloud
+    res = subprocess.run(
+        ["java", "-Xmx512m", "-jar", epubcheck_jar, epub_path, "--json", ec_json],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
+    if os.path.exists(ec_json):
+        with open(ec_json, "r", encoding="utf-8") as f:
+            for msg in json.load(f).get("messages", []):
+                sev = msg.get("severity", "ERROR")
+                if sev in ["FATAL", "ERROR", "WARNING"]:
+                    loc = msg.get("locations", [{}])[0]
+                    results.append((
+                        f"EPUBCheck ({sev})",
+                        f"{loc.get('path','')} L:{loc.get('line','-')}",
+                        "Valid EPUB",
+                        msg.get("ID", ""),
+                        sev,
+                        msg.get("message", "")
+                    ))
+    elif res.returncode != 0:
+        err = res.stderr.decode("utf-8", errors="ignore")[:150]
+        results.append(("EPUBCheck 5.3.0", "System", "Java Runtime", err, "ERROR", "Add default-jre to packages.txt & Reboot app"))
+    return results
+
+
+def run_ace_task(ace_cmd, epub_path, work_dir, env):
+    results = []
+    ace_dir = os.path.join(work_dir, "ace_out")
+    try:
+        res_ace = subprocess.run(
+            [ace_cmd, "-f", "-o", ace_dir, epub_path],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env
+        )
+        ace_json = os.path.join(ace_dir, "report.json")
+        if os.path.exists(ace_json):
+            with open(ace_json, "r", encoding="utf-8") as f:
+                for item in json.load(f).get("assertions", []):
+                    url = item.get("earl:testSubject", {}).get("url", "Unknown")
+                    for sub in item.get("assertions", []):
+                        res = sub.get("earl:result", {})
+                        if res.get("earl:outcome") == "fail":
+                            results.append((
+                                "DAISY Ace",
+                                url,
+                                "Pass",
+                                sub.get("earl:test", {}).get("dct:title", ""),
+                                "FAIL",
+                                res.get("dct:description", "")
+                            ))
+        elif res_ace.returncode != 0:
+            err_txt = res_ace.stderr.decode("utf-8", errors="ignore").strip()[:180]
+            results.append(("DAISY Ace", "System", "Node.js + Chromium", err_txt or "Execution failed", "ERROR", "Add nodejs, npm, chromium to packages.txt & Reboot"))
+    except Exception as e:
+        results.append(("DAISY Ace", "System", "DAISY Ace CLI", str(e), "ERROR", "Add nodejs, npm, chromium to packages.txt & Reboot"))
+    return results
+
+
 def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir):
     issues = []
 
@@ -53,9 +167,22 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir):
             "Remarks": remarks
         })
 
+    # Setup tools & kick off EPUBCheck + DAISY Ace in background threads immediately!
+    try:
+        epubcheck_jar, ace_cmd, env = ensure_external_tools(epubcheck_jar)
+    except Exception as e:
+        log("System Setup", "Tools", "Download/Install", str(e), "ERROR", "Tool setup failed")
+        ace_cmd, env = "ace", os.environ.copy()
+
+    executor = ThreadPoolExecutor(max_workers=2)
+    future_ec = executor.submit(run_epubcheck_task, epubcheck_jar, epub_path, work_dir)
+    future_ace = executor.submit(run_ace_task, ace_cmd, epub_path, work_dir, env)
+
+    # Meanwhile, run Python checks (Steps 1 to 5) concurrently!
     pdf_doc = fitz.open(pdf_path)
 
     with zipfile.ZipFile(epub_path, "r") as epub_zip:
+        zip_names = set(epub_zip.namelist())
         container_soup = BeautifulSoup(epub_zip.read("META-INF/container.xml"), "xml")
         opf_path = container_soup.find("rootfile")["full-path"]
         opf_dir = os.path.dirname(opf_path)
@@ -74,14 +201,14 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir):
 
         epub_isbn = "Missing"
         for ident in opf_soup.find_all("dc:identifier"):
-            val = re.sub(r'[^0-9X]', '', ident.text.upper())
+            val = RE_NON_ISBN.sub('', ident.text.upper())
             if len(val) in [10, 13]:
                 epub_isbn = val
                 break
 
         front_text = "".join([pdf_doc[i].get_text() for i in range(min(5, len(pdf_doc)))])
-        isbn_m = re.search(r'(?:ISBN(?:-1[03])?:?\s*)?((?:97[89][- ]?)?[0-9]{1,5}[- ]?[0-9]+[- ]?[0-9]+[- ]?[0-9X])', front_text)
-        pdf_isbn = re.sub(r'[^0-9X]', '', isbn_m.group(1)) if isbn_m else "Not in PDF text"
+        isbn_m = RE_ISBN_FIND.search(front_text)
+        pdf_isbn = RE_NON_ISBN.sub('', isbn_m.group(1)) if isbn_m else "Not in PDF text"
 
         if pdf_isbn != "Not in PDF text" and pdf_isbn != epub_isbn:
             log("Metadata - ISBN", "content.opf", pdf_isbn, epub_isbn, "FAIL", "ISBN mismatch")
@@ -100,16 +227,30 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir):
             log("Metadata - Language", "content.opf", "ISO Code (e.g., en)", epub_lang, "FAIL", "Invalid language")
 
         # ==========================================
+        # PARSE ALL SPINE XHTMLs ONCE (LXML FAST PARSER)
+        # ==========================================
+        parsed_pages = {}
+        raw_pages = {}
+        for sp in spine_files:
+            x_path = os.path.normpath(os.path.join(opf_dir, sp)).replace("\\", "/")
+            if x_path in zip_names:
+                raw_html = epub_zip.read(x_path).decode("utf-8", errors="ignore")
+                raw_pages[x_path] = raw_html
+                parsed_pages[x_path] = BeautifulSoup(raw_html, "lxml")
+
+        # ==========================================
         # 2. PAGINATION CHECK
         # ==========================================
         if len(pdf_doc) != len(spine_files):
             log("Pagination - Count", "Spine", f"{len(pdf_doc)} Pages", f"{len(spine_files)} XHTMLs", "FAIL", "Page count mismatch")
 
         for idx in range(min(len(pdf_doc), len(spine_files))):
-            pdf_words = re.findall(r'\w+', pdf_doc[idx].get_text().lower())
+            pdf_words = RE_WORDS.findall(pdf_doc[idx].get_text().lower())
             xhtml_path = os.path.normpath(os.path.join(opf_dir, spine_files[idx])).replace("\\", "/")
-            soup = BeautifulSoup(epub_zip.read(xhtml_path).decode("utf-8", errors="ignore"), "html.parser")
-            epub_words = re.findall(r'\w+', soup.get_text().lower())
+            soup = parsed_pages.get(xhtml_path)
+            if not soup:
+                continue
+            epub_words = RE_WORDS.findall(soup.get_text().lower())
 
             if len(pdf_words) > 0:
                 diff = abs(len(pdf_words) - len(epub_words)) / len(pdf_words)
@@ -125,7 +266,7 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir):
             log("TOC - Missing", "content.opf", "nav.xhtml", "Missing", "FAIL", "No nav document")
         else:
             nav_path = os.path.normpath(os.path.join(opf_dir, nav_item["href"])).replace("\\", "/")
-            nav_soup = BeautifulSoup(epub_zip.read(nav_path).decode("utf-8"), "html.parser")
+            nav_soup = parsed_pages.get(nav_path) or BeautifulSoup(epub_zip.read(nav_path).decode("utf-8"), "lxml")
             toc_nav = nav_soup.find("nav", {"epub:type": "toc"}) or nav_soup.find("nav")
             links = toc_nav.find_all("a") if toc_nav else []
 
@@ -138,11 +279,11 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir):
                 t_file, _, t_id = href.partition("#")
                 full_t = os.path.normpath(os.path.join(os.path.dirname(nav_path), t_file)).replace("\\", "/")
 
-                if full_t not in epub_zip.namelist():
+                if full_t not in zip_names:
                     log("TOC - Broken Link", title, "Valid file", href, "FAIL", "Target XHTML missing")
                     continue
 
-                t_soup = BeautifulSoup(epub_zip.read(full_t).decode("utf-8"), "html.parser")
+                t_soup = parsed_pages.get(full_t) or BeautifulSoup(epub_zip.read(full_t).decode("utf-8"), "lxml")
                 if t_id and not t_soup.find(id=t_id):
                     log("TOC - Broken Anchor", title, f"#{t_id}", "Missing ID", "FAIL", "Anchor ID not found")
 
@@ -160,24 +301,27 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir):
         # 4. WCAG 2.1 CONTRAST & 5. NVDA WORD-BY-WORD CHECK
         # ==========================================
         css_rules = {}
-        for f in epub_zip.namelist():
+        for f in zip_names:
             if f.endswith(".css"):
-                blocks = re.findall(r'([^{]+)\{([^}]+)\}', epub_zip.read(f).decode("utf-8", errors="ignore"))
+                blocks = RE_CSS_BLOCK.findall(epub_zip.read(f).decode("utf-8", errors="ignore"))
                 for sel, body in blocks:
-                    fg = re.search(r'(?<!background-)color\s*:\s*([^;]+)', body)
-                    bg = re.search(r'background-color\s*:\s*([^;]+)', body)
+                    fg = RE_FG_COLOR.search(body)
+                    bg = RE_BG_COLOR.search(body)
                     css_rules[sel.strip()] = {
                         "fg": parse_color(fg.group(1)) if fg else None,
                         "bg": parse_color(bg.group(1)) if bg else None
                     }
 
+        color_cache = {}
         for idx, sp in enumerate(spine_files):
             x_path = os.path.normpath(os.path.join(opf_dir, sp)).replace("\\", "/")
-            raw_html = epub_zip.read(x_path).decode("utf-8", errors="ignore")
-            soup = BeautifulSoup(raw_html, "html.parser")
+            raw_html = raw_pages.get(x_path, "")
+            soup = parsed_pages.get(x_path)
+            if not soup:
+                continue
 
             # NVDA Merged Words Check
-            for w1, w2 in re.findall(r'>([A-Za-z0-9]+)</(?:span|div)><(?:span|div)[^>]*>([A-Za-z0-9]+)<', raw_html):
+            for w1, w2 in RE_MERGED_WORDS.findall(raw_html):
                 log("NVDA - Merged Words", f"Page {idx+1} ({sp})", f"{w1} {w2}", f"{w1}{w2}", "FAIL", "Missing space between tags; NVDA merges words")
 
             # Image Alt Check
@@ -185,19 +329,21 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir):
                 if not img.has_attr("alt"):
                     log("NVDA - Image Alt", f"Page {idx+1} ({sp})", "alt attribute", "Missing", "FAIL", f"Image {img.get('src')} has no alt")
 
-            # Contrast Check
+            # Contrast Check (with memoized color lookup)
             for tag in soup.find_all(string=True):
-                if not tag.strip() or tag.parent.name in ["style", "script", "title"]:
+                txt = tag.strip()
+                if not txt or tag.parent.name in ["style", "script", "title"]:
                     continue
                 parent = tag.parent
                 fg_rgb, bg_rgb = None, (255, 255, 255)
                 style = parent.get("style", "")
-                fg_m = re.search(r'(?<!background-)color\s*:\s*([^;]+)', style)
-                bg_m = re.search(r'background-color\s*:\s*([^;]+)', style)
-                if fg_m:
-                    fg_rgb = parse_color(fg_m.group(1))
-                if bg_m:
-                    bg_rgb = parse_color(bg_m.group(1)) or bg_rgb
+                if style:
+                    fg_m = RE_FG_COLOR.search(style)
+                    bg_m = RE_BG_COLOR.search(style)
+                    if fg_m:
+                        fg_rgb = parse_color(fg_m.group(1))
+                    if bg_m:
+                        bg_rgb = parse_color(bg_m.group(1)) or bg_rgb
 
                 if not fg_rgb and parent.get("class"):
                     for cls in parent.get("class"):
@@ -209,89 +355,23 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir):
                                 bg_rgb = rule["bg"]
 
                 if fg_rgb and bg_rgb:
-                    ratio = contrast_ratio(fg_rgb, bg_rgb)
-                    if ratio < 4.5:
-                        log("WCAG 2.1 Contrast", f"Page {idx+1} ({sp})", ">= 4.5:1", f"{ratio:.2f}:1", "FAIL", f"Low contrast on '{tag.strip()[:25]}'")
+                    pair = (fg_rgb, bg_rgb)
+                    if pair not in color_cache:
+                        color_cache[pair] = contrast_ratio(fg_rgb, bg_rgb)
+                    if color_cache[pair] < 4.5:
+                        log("WCAG 2.1 Contrast", f"Page {idx+1} ({sp})", ">= 4.5:1", f"{color_cache[pair]:.2f}:1", "FAIL", f"Low contrast on '{txt[:25]}'")
+
+    pdf_doc.close()
+
+    # Collect parallel results from EPUBCheck & DAISY Ace
+    for item in future_ec.result():
+        log(*item)
+    for item in future_ace.result():
+        log(*item)
+    executor.shutdown(wait=False)
 
     # ==========================================
-    # 6. EPUBCHECK 5.3.0 (Auto-Download on Cloud)
-    # ==========================================
-    if not os.path.exists(epubcheck_jar):
-        cached_jar = "/tmp/epubcheck-5.3.0/epubcheck.jar"
-        if os.path.exists(cached_jar):
-            epubcheck_jar = cached_jar
-        else:
-            try:
-                zip_tmp = "/tmp/epubcheck-5.3.0.zip"
-                urllib.request.urlretrieve(
-                    "https://github.com/w3c/epubcheck/releases/download/v5.3.0/epubcheck-5.3.0.zip",
-                    zip_tmp
-                )
-                with zipfile.ZipFile(zip_tmp, "r") as zf:
-                    zf.extractall("/tmp/")
-                if os.path.exists(cached_jar):
-                    epubcheck_jar = cached_jar
-            except Exception as e:
-                log("EPUBCheck 5.3.0", "System", "Download JAR", str(e), "ERROR", "Failed to download EPUBCheck")
-
-    if os.path.exists(epubcheck_jar):
-        ec_json = os.path.join(work_dir, "epubcheck.json")
-        res = subprocess.run(["java", "-jar", epubcheck_jar, epub_path, "--json", ec_json], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        if os.path.exists(ec_json):
-            with open(ec_json, "r", encoding="utf-8") as f:
-                for msg in json.load(f).get("messages", []):
-                    sev = msg.get("severity", "ERROR")
-                    if sev in ["FATAL", "ERROR", "WARNING"]:
-                        loc = msg.get("locations", [{}])[0]
-                        log(f"EPUBCheck ({sev})", f"{loc.get('path','')} L:{loc.get('line','-')}", "Valid EPUB", msg.get("ID", ""), sev, msg.get("message", ""))
-        elif res.returncode != 0:
-            log("EPUBCheck 5.3.0", "System", "Java Runtime", res.stderr.decode("utf-8", errors="ignore")[:150], "ERROR", "Add default-jre to packages.txt & Reboot app")
-
-    # ==========================================
-    # 7. DAISY ACE (Auto-Install with System Chromium)
-    # ==========================================
-    ace_dir = os.path.join(work_dir, "ace_out")
-    ace_cmd = "ace"
-    env = os.environ.copy()
-    env["PUPPETEER_SKIP_CHROMIUM_DOWNLOAD"] = "true"
-    for chrom_path in ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"]:
-        if os.path.exists(chrom_path):
-            env["PUPPETEER_EXECUTABLE_PATH"] = chrom_path
-            break
-
-    try:
-        subprocess.run(["ace", "--version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, env=env)
-    except Exception:
-        local_npm_dir = "/tmp/daisy_ace_pkg"
-        local_ace_bin = os.path.join(local_npm_dir, "node_modules", ".bin", "ace")
-        if not os.path.exists(local_ace_bin):
-            os.makedirs(local_npm_dir, exist_ok=True)
-            subprocess.run(
-                ["npm", "install", "--no-save", "--prefix", local_npm_dir, "@daisy/ace"],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env
-            )
-        if os.path.exists(local_ace_bin):
-            ace_cmd = local_ace_bin
-
-    try:
-        res_ace = subprocess.run([ace_cmd, "-f", "-o", ace_dir, epub_path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
-        ace_json = os.path.join(ace_dir, "report.json")
-        if os.path.exists(ace_json):
-            with open(ace_json, "r", encoding="utf-8") as f:
-                for item in json.load(f).get("assertions", []):
-                    url = item.get("earl:testSubject", {}).get("url", "Unknown")
-                    for sub in item.get("assertions", []):
-                        res = sub.get("earl:result", {})
-                        if res.get("earl:outcome") == "fail":
-                            log("DAISY Ace", url, "Pass", sub.get("earl:test", {}).get("dct:title", ""), "FAIL", res.get("dct:description", ""))
-        elif res_ace.returncode != 0:
-            err_txt = res_ace.stderr.decode("utf-8", errors="ignore").strip()[:180]
-            log("DAISY Ace", "System", "Node.js + Chromium", err_txt or "Execution failed", "ERROR", "Add nodejs, npm, chromium to packages.txt & Reboot")
-    except Exception as e:
-        log("DAISY Ace", "System", "DAISY Ace CLI", str(e), "ERROR", "Add nodejs, npm, chromium to packages.txt & Reboot")
-
-    # ==========================================
-    # EXPORT FORMATTED EXCEL (Bold Header + Auto-Expand Columns)
+    # EXPORT FORMATTED EXCEL
     # ==========================================
     df = pd.DataFrame(issues) if issues else pd.DataFrame([{"Category": "All", "Status": "PASS", "Remarks": "No issues found!"}])
 
