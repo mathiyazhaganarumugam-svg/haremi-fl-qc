@@ -241,7 +241,7 @@ if not st.session_state.authenticated:
     c1, c2, c3 = st.columns([1, 1.4, 1])
     with c2:
         st.markdown('<div class="bento-card"><div class="bento-card-title">Team Authentication</div>', unsafe_allow_html=True)
-        pwd = st.text_input("Enter Access Password", type="password", placeholder="••••••••")
+        pwd = st.text_input("Enter Access Password", type="password", placeholder="", autocomplete="new-password")
         if st.button("Login to QC Validator", type="primary"):
             if pwd == TEAM_PASSWORD:
                 st.session_state.authenticated = True
