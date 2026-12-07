@@ -157,16 +157,17 @@ st.markdown("""
         box-shadow: 0 4px 12px rgba(37, 99, 235, 0.04);
     }
 
-    /* Primary & Download Buttons */
+    /* Compact Primary & Download Buttons */
     div.stButton > button[kind="primary"], div.stDownloadButton > button {
         background: linear-gradient(135deg, #2563EB 0%, #1D4ED8 100%);
         color: #FFFFFF;
         border: none;
         border-radius: 12px;
-        padding: 12px 24px;
+        padding: 10px 26px;
         font-weight: 600;
         font-size: 14px;
-        width: 100%;
+        width: auto !important;
+        min-width: 210px;
         box-shadow: 0 4px 12px rgba(37, 99, 235, 0.3);
     }
     div.stButton > button[kind="primary"]:hover, div.stDownloadButton > button:hover {
@@ -297,12 +298,10 @@ with u_col2:
 st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
 
 # ==========================================
-# RUN VALIDATION
+# RUN VALIDATION (VISIBLE ONLY AFTER BOTH FILES FINISH LOADING)
 # ==========================================
-if st.button("Run QC Validation", type="primary"):
-    if not pdf_file or not epub_file:
-        st.warning("Please upload both Input PDF and Output EPUB files.")
-    else:
+if pdf_file is not None and epub_file is not None:
+    if st.button("Run QC Validation", type="primary"):
         with st.spinner("Running 7-Point QC & Accessibility Audit in parallel..."):
             with tempfile.TemporaryDirectory() as tmpdir:
                 pdf_path = os.path.join(tmpdir, pdf_file.name)
@@ -310,7 +309,6 @@ if st.button("Run QC Validation", type="primary"):
                 report_name = f"{os.path.splitext(epub_file.name)[0]}_QC_Report.xlsx"
                 excel_path = os.path.join(tmpdir, report_name)
 
-                # Zero-copy memory buffer write (Fast & Low RAM)
                 with open(pdf_path, "wb") as f:
                     f.write(pdf_file.getbuffer())
                 with open(epub_path, "wb") as f:
@@ -336,7 +334,7 @@ if st.button("Run QC Validation", type="primary"):
                 st.session_state["cat_counts"] = df["Category"].apply(lambda x: x.split(" - ")[0]).value_counts().to_dict()
 
 # ==========================================
-# SUMMARY CARDS & EXCEL DOWNLOAD
+# SUMMARY CARDS & COMPACT DOWNLOAD BUTTON
 # ==========================================
 if "excel_bytes" in st.session_state:
     st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
@@ -380,11 +378,10 @@ if "excel_bytes" in st.session_state:
         st.markdown(cat_strip, unsafe_allow_html=True)
 
     st.download_button(
-        label=f"Download Formatted QC Report ({st.session_state['report_name']})",
+        label=f"Download QC Report ({st.session_state['report_name']})",
         data=st.session_state["excel_bytes"],
         file_name=st.session_state["report_name"],
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        use_container_width=True
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     )
 
 st.markdown(TAGLINE_HTML, unsafe_allow_html=True)
