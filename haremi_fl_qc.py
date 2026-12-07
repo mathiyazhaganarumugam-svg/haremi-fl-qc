@@ -17,8 +17,9 @@ RE_NON_ISBN = re.compile(r'[^0-9X]')
 RE_ISBN_FIND = re.compile(r'(?:ISBN(?:-1[03])?:?\s*)?((?:97[89][- ]?)?[0-9]{1,5}[- ]?[0-9]+[- ]?[0-9]+[- ]?[0-9X])')
 RE_WORDS = re.compile(r'\w+')
 RE_CSS_BLOCK = re.compile(r'([^{]+)\{([^}]+)\}')
-RE_FG_COLOR = re.compile(r'(?<!background-)color\s*:\s*([^;}"\']+)')
-RE_BG_COLOR = re.compile(r'background(?:-color)?\s*:\s*([^;}"\']+)')
+RE_FG_COLOR = re.compile(r'(?<!background-)(?<!-fill-)color\s*:\s*([^;}"\']+)')
+RE_BG_COLOR = re.compile(r'background-color\s*:\s*([^;}"\']+)')
+RE_OPACITY = re.compile(r'opacity\s*:\s*([0-9.]+)')
 RE_MERGED_WORDS = re.compile(r'>([A-Za-z0-9]+)</(?:span|div)><(?:span|div)[^>]*>([A-Za-z0-9]+)<')
 RE_RGB_NUMS = re.compile(r'[\d.]+')
 
@@ -34,19 +35,23 @@ def parse_color(color_str):
             hex_val = color_str.lstrip("#")
             if len(hex_val) == 3:
                 hex_val = "".join([c * 2 for c in hex_val])
-            elif len(hex_val) == 8:  # #RRGGBBAA
+            elif len(hex_val) == 8:
+                if hex_val[6:] == "00":
+                    return None
                 hex_val = hex_val[:6]
-            return webcolors.hex_to_rgb(f"#{hex_val}")
+            rgb = webcolors.hex_to_rgb(f"#{hex_val}")
+            return (rgb.red, rgb.green, rgb.blue)
         elif color_str.startswith("rgb"):
             nums = [float(x) for x in RE_RGB_NUMS.findall(color_str)]
-            if len(nums) >= 4 and nums[3] == 0:  # rgba(..., 0) transparent
+            if len(nums) >= 4 and nums[3] <= 0.05:  # transparent rgba
                 return None
             if len(nums) >= 3:
                 return (int(nums[0]), int(nums[1]), int(nums[2]))
         else:
             for token in color_str.split():
                 try:
-                    return webcolors.name_to_rgb(token)
+                    rgb = webcolors.name_to_rgb(token)
+                    return (rgb.red, rgb.green, rgb.blue)
                 except Exception:
                     continue
     except Exception:
@@ -143,19 +148,6 @@ def run_ace_task(ace_cmd, epub_path, work_dir, env):
     results = []
     ace_dir = os.path.join(work_dir, "ace_out")
 
-    # Pass --no-sandbox & --disable-dev-shm-usage to prevent D-Bus/Sandbox crash in Linux containers
-    puppeteer_cfg = os.path.join(work_dir, "puppeteer.json")
-    with open(puppeteer_cfg, "w", encoding="utf-8") as pf:
-        json.dump({
-            "args": [
-                "--no-sandbox",
-                "--disable-setuid-sandbox",
-                "--disable-dev-shm-usage",
-                "--disable-gpu",
-                "--no-zygote"
-            ]
-        }, pf)
-
     run_env = env.copy()
     run_env["DBUS_SESSION_BUS_ADDRESS"] = "/dev/null"
 
@@ -182,20 +174,34 @@ def run_ace_task(ace_cmd, epub_path, work_dir, env):
                             ))
         elif res_ace.returncode != 0:
             err_txt = res_ace.stderr.decode("utf-8", errors="ignore").strip()[:220]
-            results.append(("DAISY Ace", "System", "Chromium Headless", err_txt or "Execution failed", "ERROR", "Check packages.txt (nodejs, npm, chromium)"))
+            results.append(("DAISY Ace", "System", "Chromium Headless", err_txt or "Execution failed", "ERROR", "Add nodejs, npm, chromium, dbus-x11 to packages.txt & Reboot"))
     except Exception as e:
-        results.append(("DAISY Ace", "System", "DAISY Ace CLI", str(e), "ERROR", "Check packages.txt (nodejs, npm, chromium)"))
+        results.append(("DAISY Ace", "System", "DAISY Ace CLI", str(e), "ERROR", "Add nodejs, npm, chromium, dbus-x11 to packages.txt & Reboot"))
     return results
 
 
-def resolve_element_colors(tag_parent, css_rules):
-    """Walk up parent chain to resolve inherited foreground & background colors."""
+def resolve_element_colors(tag_parent, css_rules, has_bg_image):
+    """
+    Walk up parent chain to resolve foreground & background colors.
+    Returns (fg_rgb, bg_rgb) or (None, None) if element is an invisible FXL overlay
+    or sits over a raster background image without explicit CSS background-color.
+    """
     fg_rgb = None
     bg_rgb = None
     curr = tag_parent
+
     while curr and getattr(curr, "name", None) not in [None, "[document]"]:
-        style = curr.get("style", "")
+        style = curr.get("style", "").lower()
         if style:
+            # Skip hidden / transparent overlay text common in Fixed Layout EPUBs
+            if "display:none" in style.replace(" ", "") or "visibility:hidden" in style.replace(" ", ""):
+                return None, None
+            if "-webkit-text-fill-color:transparent" in style.replace(" ", ""):
+                return None, None
+            op_m = RE_OPACITY.search(style)
+            if op_m and float(op_m.group(1)) <= 0.05:
+                return None, None
+
             if fg_rgb is None:
                 fg_m = RE_FG_COLOR.search(style)
                 if fg_m:
@@ -209,6 +215,8 @@ def resolve_element_colors(tag_parent, css_rules):
         for cls in classes:
             rule = css_rules.get(f".{cls}")
             if rule:
+                if rule.get("hidden"):
+                    return None, None
                 if fg_rgb is None and rule["fg"]:
                     fg_rgb = rule["fg"]
                 if bg_rgb is None and rule["bg"]:
@@ -216,6 +224,8 @@ def resolve_element_colors(tag_parent, css_rules):
 
         tag_rule = css_rules.get(curr.name)
         if tag_rule:
+            if tag_rule.get("hidden"):
+                return None, None
             if fg_rgb is None and tag_rule["fg"]:
                 fg_rgb = tag_rule["fg"]
             if bg_rgb is None and tag_rule["bg"]:
@@ -224,6 +234,11 @@ def resolve_element_colors(tag_parent, css_rules):
         if fg_rgb is not None and bg_rgb is not None:
             break
         curr = curr.parent
+
+    # In Fixed Layout EPUBs, if page has a background image and text has no explicit CSS background-color,
+    # comparing against assumed white (255,255,255) causes false positives (e.g., white/light text on dark image or hidden OCR text)
+    if has_bg_image and bg_rgb is None:
+        return None, None
 
     return fg_rgb or (0, 0, 0), bg_rgb or (255, 255, 255)
 
@@ -378,19 +393,32 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
             if f.endswith(".css"):
                 blocks = RE_CSS_BLOCK.findall(epub_zip.read(f).decode("utf-8", errors="ignore"))
                 for sel_group, body in blocks:
+                    body_low = body.lower()
+                    body_compact = body_low.replace(" ", "")
+                    is_hidden = (
+                        "display:none" in body_compact
+                        or "visibility:hidden" in body_compact
+                        or "-webkit-text-fill-color:transparent" in body_compact
+                    )
+                    op_m = RE_OPACITY.search(body_low)
+                    if op_m and float(op_m.group(1)) <= 0.05:
+                        is_hidden = True
+
                     fg = RE_FG_COLOR.search(body)
                     bg = RE_BG_COLOR.search(body)
                     fg_val = parse_color(fg.group(1)) if fg else None
                     bg_val = parse_color(bg.group(1)) if bg else None
-                    if fg_val or bg_val:
+                    if fg_val or bg_val or is_hidden:
                         for sel in sel_group.split(","):
                             s_clean = sel.strip()
                             if s_clean not in css_rules:
-                                css_rules[s_clean] = {"fg": None, "bg": None}
+                                css_rules[s_clean] = {"fg": None, "bg": None, "hidden": False}
                             if fg_val:
                                 css_rules[s_clean]["fg"] = fg_val
                             if bg_val:
                                 css_rules[s_clean]["bg"] = bg_val
+                            if is_hidden:
+                                css_rules[s_clean]["hidden"] = True
 
         color_cache = {}
         for idx, sp in enumerate(spine_files):
@@ -409,24 +437,31 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
                 if not img.has_attr("alt"):
                     log("NVDA - Image Alt", f"Page {idx+1} ({sp})", "alt attribute", "Missing", "FAIL", f"Image {img.get('src')} has no alt")
 
-            # WCAG 2.1 Contrast Check (Full Ancestor CSS + Inline + Shorthand Hex)
+            # WCAG 2.1 Contrast Check (Skips invisible FXL OCR overlays & unbacked image layers)
             has_bg_image = bool(soup.find("img"))
             for tag in soup.find_all(string=True):
                 txt = tag.strip()
                 if not txt or tag.parent.name in ["style", "script", "title"]:
                     continue
 
-                fg_rgb, bg_rgb = resolve_element_colors(tag.parent, css_rules)
+                fg_rgb, bg_rgb = resolve_element_colors(tag.parent, css_rules, has_bg_image)
+                if fg_rgb is None or bg_rgb is None:
+                    continue
+
                 pair = (fg_rgb, bg_rgb)
                 if pair not in color_cache:
                     color_cache[pair] = contrast_ratio(fg_rgb, bg_rgb)
 
                 ratio = color_cache[pair]
                 if ratio < 4.5:
-                    note = f"Low contrast ({fg_rgb} on {bg_rgb}) for '{txt[:25]}'"
-                    if has_bg_image and bg_rgb == (255, 255, 255):
-                        note += " [Verify against background image]"
-                    log("WCAG 2.1 Contrast", f"Page {idx+1} ({sp})", ">= 4.5:1", f"{ratio:.2f}:1", "FAIL", note)
+                    log(
+                        "WCAG 2.1 Contrast",
+                        f"Page {idx+1} ({sp})",
+                        ">= 4.5:1",
+                        f"{ratio:.2f}:1",
+                        "FAIL",
+                        f"Low contrast (RGB {fg_rgb} on RGB {bg_rgb}) for '{txt[:25]}'"
+                    )
 
     pdf_doc.close()
 
