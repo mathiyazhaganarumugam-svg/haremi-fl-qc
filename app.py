@@ -86,6 +86,30 @@ st.markdown("""
         color: #B91C1C;
     }
 
+    /* Login Form Bento Card */
+    [data-testid="stForm"] {
+        background: #FFFFFF;
+        border-radius: 16px;
+        padding: 24px 26px;
+        border: 1px solid #BFDBFE;
+        box-shadow: 0 6px 18px rgba(37, 99, 235, 0.08);
+    }
+    [data-testid="stFormSubmitButton"] > button {
+        background: linear-gradient(135deg, #2563EB 0%, #1D4ED8 100%);
+        color: #FFFFFF;
+        border: none;
+        border-radius: 12px;
+        padding: 10px 26px;
+        font-weight: 600;
+        font-size: 14px;
+        width: 100%;
+        box-shadow: 0 4px 12px rgba(37, 99, 235, 0.3);
+    }
+    [data-testid="stFormSubmitButton"] > button:hover {
+        box-shadow: 0 6px 18px rgba(37, 99, 235, 0.4);
+        color: #FFFFFF;
+    }
+
     /* Grouped Background Container for 7-Module Strip */
     .bento-strip-container {
         background: linear-gradient(180deg, #DBEAFE 0%, #E0E7FF 100%);
@@ -227,7 +251,7 @@ def confirm_logout_dialog():
 
 
 # ==========================================
-# TEAM PASSWORD LOGIN
+# QC TEAM LOGIN (SUPPORTS ENTER KEY + CLEAN CARD)
 # ==========================================
 TEAM_PASSWORD = os.environ.get("TEAM_PASSWORD", "Haremi@2026")
 
@@ -236,19 +260,33 @@ if "authenticated" not in st.session_state:
 
 if not st.session_state.authenticated:
     st.markdown(HEADER_HTML, unsafe_allow_html=True)
-    st.markdown("<div style='height:14px;'></div>", unsafe_allow_html=True)
+    st.markdown("<div style='height:18px;'></div>", unsafe_allow_html=True)
 
-    c1, c2, c3 = st.columns([1, 1.4, 1])
+    c1, c2, c3 = st.columns([1.1, 1.3, 1.1])
     with c2:
-        st.markdown('<div class="bento-card"><div class="bento-card-title">Team Authentication</div>', unsafe_allow_html=True)
-        pwd = st.text_input("Enter Access Password", type="password", placeholder="", autocomplete="new-password")
-        if st.button("Login to QC Validator", type="primary"):
-            if pwd == TEAM_PASSWORD:
-                st.session_state.authenticated = True
-                st.rerun()
-            else:
-                st.error("Invalid password. Please contact your QC Lead.")
-        st.markdown('</div>', unsafe_allow_html=True)
+        with st.form("login_form", clear_on_submit=False):
+            st.markdown(
+                '<div class="bento-card-title" style="text-align:center; font-size:13px; margin-bottom:14px;">'
+                'QC Team Login</div>',
+                unsafe_allow_html=True
+            )
+            pwd = st.text_input(
+                "Enter Access Password",
+                type="password",
+                placeholder="Enter password and press Enter",
+                autocomplete="new-password"
+            )
+            submitted = st.form_submit_button("Login to QC Validator")
+
+            if submitted:
+                if pwd.strip() == TEAM_PASSWORD:
+                    st.session_state.authenticated = True
+                    st.rerun()
+                elif pwd.strip() == "":
+                    st.warning("Please enter the access password.")
+                else:
+                    st.error("Invalid password. Please contact your QC Lead.")
+
     st.markdown(TAGLINE_HTML, unsafe_allow_html=True)
     st.stop()
 
