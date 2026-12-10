@@ -1,6 +1,5 @@
 import os
 import tempfile
-import pandas as pd
 import streamlit as st
 from haremi_fl_qc import run_full_qc, ensure_external_tools, export_issues_to_excel
 
@@ -63,17 +62,17 @@ st.markdown("""
         letter-spacing: -0.3px;
     }
 
-    /* Secondary Buttons */
+    /* Secondary Buttons (Logout & Prepare Screenshot) */
     button[kind="secondary"] {
         background-color: #FFFFFF;
         border: 1px solid #93C5FD;
         color: #1E3A8A;
         border-radius: 12px;
-        font-size: 13px;
+        font-size: 14px;
         font-weight: 600;
-        padding: 9px 14px;
+        padding: 10px 20px;
+        width: auto !important;
         box-shadow: 0 2px 6px rgba(30, 58, 138, 0.08);
-        transition: all 0.15s ease;
     }
     button[kind="secondary"]:hover {
         border-color: #2563EB;
@@ -134,41 +133,6 @@ st.markdown("""
         margin-top: 3px;
     }
 
-    /* Module Detail Preview Box */
-    .module-detail-box {
-        background: #FFFFFF;
-        border: 1.5px solid #2563EB;
-        border-radius: 14px;
-        padding: 16px 20px;
-        margin-top: 8px;
-        margin-bottom: 16px;
-        box-shadow: 0 6px 18px rgba(37, 99, 235, 0.10);
-    }
-    .module-detail-header {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        margin-bottom: 8px;
-    }
-    .module-detail-title {
-        font-size: 15px;
-        font-weight: 800;
-        color: #1E3A8A;
-    }
-    .module-detail-badge {
-        font-size: 11px;
-        font-weight: 700;
-        background: #DBEAFE;
-        color: #1E40AF;
-        padding: 3px 10px;
-        border-radius: 20px;
-    }
-    .module-detail-desc {
-        font-size: 13px;
-        color: #334155;
-        line-height: 1.5;
-    }
-
     .bento-card {
         background: #FFFFFF;
         border-radius: 14px;
@@ -206,7 +170,7 @@ st.markdown("""
         box-shadow: 0 4px 12px rgba(37, 99, 235, 0.04);
     }
 
-    /* Primary & Download Buttons */
+    /* Compact Content-Sized Primary & Download Buttons */
     div.stButton > button[kind="primary"], div.stDownloadButton > button {
         background: linear-gradient(135deg, #2563EB 0%, #1D4ED8 100%);
         color: #FFFFFF;
@@ -222,17 +186,6 @@ st.markdown("""
     div.stButton > button[kind="primary"]:hover, div.stDownloadButton > button:hover {
         box-shadow: 0 6px 18px rgba(37, 99, 235, 0.4);
         color: #FFFFFF;
-    }
-
-    /* Compact Card-style Buttons inside the 7-Module Strip */
-    div[data-testid="stHorizontalBlock"]:has(.module-strip-marker) div.stButton > button {
-        width: 100% !important;
-        min-height: 64px;
-        padding: 8px 6px !important;
-        border-radius: 12px !important;
-        font-size: 12px !important;
-        line-height: 1.35 !important;
-        white-space: normal !important;
     }
 
     .bottom-left-tagline {
@@ -277,8 +230,7 @@ def confirm_logout_dialog():
             for k in [
                 "authenticated", "excel_bytes_no_ss", "excel_bytes_with_ss",
                 "report_name", "epub_name", "fail_count", "check_count",
-                "is_clean", "cat_counts", "qc_issues", "qc_spine",
-                "saved_pdf_bytes", "selected_module"
+                "is_clean", "cat_counts", "qc_issues", "qc_spine", "saved_pdf_bytes"
             ]:
                 st.session_state.pop(k, None)
             st.rerun()
@@ -291,8 +243,6 @@ TEAM_PASSWORD = os.environ.get("TEAM_PASSWORD", "Haremi@2026")
 
 if "authenticated" not in st.session_state:
     st.session_state.authenticated = False
-if "selected_module" not in st.session_state:
-    st.session_state.selected_module = None
 
 if not st.session_state.authenticated:
     st.markdown(HEADER_HTML, unsafe_allow_html=True)
@@ -330,125 +280,22 @@ with h_right:
     if st.button("Logout"):
         confirm_logout_dialog()
 
-st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
-
-# ==========================================
-# INTERACTIVE 7-MODULE STRIP (CLICK TO VIEW)
-# ==========================================
-MODULES = [
-    {
-        "id": "01",
-        "title": "01. Metadata",
-        "subtitle": "ISBN, Title, Lang, Author",
-        "cat_prefix": "Metadata",
-        "details": "Verifies 10/13-digit ISBN against front-matter PDF text, checks dc:title, dc:creator, and validates ISO language codes in content.opf."
-    },
-    {
-        "id": "02",
-        "title": "02. Pagination",
-        "subtitle": "Page & Word Count Sync",
-        "cat_prefix": "Pagination",
-        "details": "Matches total PDF pages against EPUB spine XHTML files, compares image counts, and checks body word count sync (excluding text overlaid on images)."
-    },
-    {
-        "id": "03",
-        "title": "03. TOC & Links",
-        "subtitle": "Labels & Target Anchors",
-        "cat_prefix": "TOC",
-        "details": "Validates nav.xhtml TOC structure against PDF bookmarks, checks target XHTML existence, anchor IDs (#id), label accuracy, and destination page numbers."
-    },
-    {
-        "id": "04",
-        "title": "04. WCAG 2.1 CCA",
-        "subtitle": "4.5:1 Contrast Ratio",
-        "cat_prefix": "WCAG 2.1 Contrast",
-        "details": "Resolves foreground and background RGB values across inline CSS and stylesheets, flagging visible text elements below the WCAG 2.1 AA 4.5:1 contrast threshold."
-    },
-    {
-        "id": "05",
-        "title": "05. NVDA Speech",
-        "subtitle": "Word-by-Word Spacing",
-        "cat_prefix": "NVDA",
-        "details": "Detects merged adjacent tags (2-to-1 words), split word tags (1-to-2), missing inline letters/icons, and missing alt/aria-label attributes that disrupt NVDA screen reading."
-    },
-    {
-        "id": "06",
-        "title": "06. EPUBCheck",
-        "subtitle": "v5.3.0 Spec Validation",
-        "cat_prefix": "EPUBCheck",
-        "details": "Runs W3C EPUBCheck v5.3.0 to validate OPF packaging, spine declarations, XHTML schema compliance, and fixed-layout specification rules."
-    },
-    {
-        "id": "07",
-        "title": "07. DAISY Ace",
-        "subtitle": "A11y Audit & Compliance",
-        "cat_prefix": "DAISY Ace",
-        "details": "Executes DAISY Ace automated accessibility checks via headless Chromium to detect WCAG and EPUB Accessibility 1.1 compliance failures."
-    },
+checks = [
+    ("01. Metadata", "ISBN, Title, Lang, Author"),
+    ("02. Pagination", "Page & Word Count Sync"),
+    ("03. TOC & Links", "Labels & Target Anchors"),
+    ("04. WCAG 2.1 CCA", "4.5:1 Contrast Ratio"),
+    ("05. NVDA Speech", "Word-by-Word Spacing"),
+    ("06. EPUBCheck", "v5.3.0 Spec Validation"),
+    ("07. DAISY Ace", "A11y Audit & Compliance"),
 ]
 
-mod_cols = st.columns(7)
-for idx_m, mod in enumerate(MODULES):
-    with mod_cols[idx_m]:
-        if idx_m == 0:
-            st.markdown('<span class="module-strip-marker"></span>', unsafe_allow_html=True)
-        is_selected = (st.session_state.selected_module == mod["id"])
-        btn_type = "primary" if is_selected else "secondary"
-        if st.button(f"{mod['title']}\n{mod['subtitle']}", key=f"mod_btn_{mod['id']}", type=btn_type):
-            st.session_state.selected_module = None if is_selected else mod["id"]
-            st.rerun()
+pills_html = '<div class="bento-strip-container">' + "".join([
+    f'<div class="check-pill"><div class="check-pill-title">{title}</div><div class="check-pill-desc">{desc}</div></div>'
+    for title, desc in checks
+]) + '</div>'
+st.markdown(pills_html, unsafe_allow_html=True)
 
-# Show selected module details & live filtered issues right below the strip
-if st.session_state.selected_module:
-    active_mod = next((m for m in MODULES if m["id"] == st.session_state.selected_module), None)
-    if active_mod:
-        has_run = "qc_issues" in st.session_state
-        matching_issues = [
-            iss for iss in st.session_state.get("qc_issues", [])
-            if iss.get("Category", "").startswith(active_mod["cat_prefix"])
-        ]
-        badge_text = (
-            f"{len(matching_issues)} Issue(s) Found" if has_run
-            else "Click a card anytime to inspect rules & results"
-        )
-
-        st.markdown(
-            f'<div class="module-detail-box">'
-            f'<div class="module-detail-header">'
-            f'<div class="module-detail-title">{active_mod["title"]} — {active_mod["subtitle"]}</div>'
-            f'<div class="module-detail-badge">{badge_text}</div>'
-            f'</div>'
-            f'<div class="module-detail-desc">{active_mod["details"]}</div>'
-            f'</div>',
-            unsafe_allow_html=True
-        )
-
-        if has_run:
-            if matching_issues:
-                preview_rows = [
-                    {
-                        "Category": r["Category"],
-                        "Page / File": r["Page / File"],
-                        "Expected": r["Expected (Input PDF / Standard)"],
-                        "Actual": r["Actual (Output EPUB)"],
-                        "Status": r["Status"],
-                        "Remarks": r["Remarks"],
-                    }
-                    for r in matching_issues
-                ]
-                st.dataframe(pd.DataFrame(preview_rows), use_container_width=True, hide_index=True)
-            else:
-                st.success(f"No issues found under {active_mod['title']}!")
-
-        if st.button("Close Preview", key="close_mod_preview"):
-            st.session_state.selected_module = None
-            st.rerun()
-
-st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
-
-# ==========================================
-# UPLOAD GRID
-# ==========================================
 u_col1, u_col2 = st.columns(2)
 with u_col1:
     st.markdown('<div class="bento-card-title" style="text-align:left;">Step 1 — Input PDF</div>', unsafe_allow_html=True)
@@ -549,6 +396,7 @@ if "excel_bytes_no_ss" in st.session_state:
         ]) + '</div>'
         st.markdown(cat_strip, unsafe_allow_html=True)
 
+    # Compact content-sized buttons side-by-side
     dl_col1, dl_col2, _ = st.columns([1.4, 1.4, 2.2])
     base_rep = st.session_state["report_name"]
 
