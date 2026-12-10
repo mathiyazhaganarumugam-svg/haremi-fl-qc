@@ -94,6 +94,10 @@ st.markdown("""
         border: 1px solid #BFDBFE;
         box-shadow: 0 6px 18px rgba(37, 99, 235, 0.08);
     }
+    /* Hide Streamlit's built-in "Press Enter to submit form" helper text */
+    [data-testid="InputInstructions"] {
+        display: none !important;
+    }
     [data-testid="stFormSubmitButton"] > button {
         background: linear-gradient(135deg, #2563EB 0%, #1D4ED8 100%);
         color: #FFFFFF;
@@ -251,7 +255,7 @@ def confirm_logout_dialog():
 
 
 # ==========================================
-# QC TEAM LOGIN (SUPPORTS ENTER KEY + CLEAN CARD)
+# QC TEAM LOGIN
 # ==========================================
 TEAM_PASSWORD = os.environ.get("TEAM_PASSWORD", "Haremi@2026")
 
@@ -273,7 +277,7 @@ if not st.session_state.authenticated:
             pwd = st.text_input(
                 "Enter Access Password",
                 type="password",
-                placeholder="Enter password and press Enter",
+                placeholder="",
                 autocomplete="new-password"
             )
             submitted = st.form_submit_button("Login to QC Validator")
