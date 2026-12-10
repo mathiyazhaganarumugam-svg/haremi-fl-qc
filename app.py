@@ -62,19 +62,21 @@ st.markdown("""
         letter-spacing: -0.3px;
     }
 
+    /* Secondary Buttons (Logout & Prepare Screenshot) */
     button[kind="secondary"] {
         background-color: #FFFFFF;
-        border: 1px solid #BFDBFE;
+        border: 1px solid #93C5FD;
         color: #1E3A8A;
-        border-radius: 10px;
-        font-size: 13px;
+        border-radius: 12px;
+        font-size: 14px;
         font-weight: 600;
-        padding: 8px 16px;
+        padding: 10px 20px;
+        width: auto !important;
         box-shadow: 0 2px 6px rgba(30, 58, 138, 0.08);
     }
     button[kind="secondary"]:hover {
         border-color: #2563EB;
-        background-color: #EFF6FF;
+        background-color: #DBEAFE;
         color: #1D4ED8;
     }
 
@@ -168,6 +170,7 @@ st.markdown("""
         box-shadow: 0 4px 12px rgba(37, 99, 235, 0.04);
     }
 
+    /* Compact Content-Sized Primary & Download Buttons */
     div.stButton > button[kind="primary"], div.stDownloadButton > button {
         background: linear-gradient(135deg, #2563EB 0%, #1D4ED8 100%);
         color: #FFFFFF;
@@ -176,6 +179,8 @@ st.markdown("""
         padding: 10px 22px;
         font-weight: 600;
         font-size: 14px;
+        width: auto !important;
+        white-space: nowrap;
         box-shadow: 0 4px 12px rgba(37, 99, 235, 0.3);
     }
     div.stButton > button[kind="primary"]:hover, div.stDownloadButton > button:hover {
@@ -272,7 +277,7 @@ h_left, h_center, h_right = st.columns([1.2, 5, 1.2])
 with h_center:
     st.markdown(HEADER_HTML, unsafe_allow_html=True)
 with h_right:
-    if st.button("Logout", use_container_width=True):
+    if st.button("Logout"):
         confirm_logout_dialog()
 
 checks = [
@@ -348,7 +353,7 @@ if pdf_file is not None and epub_file is not None:
                 st.session_state["cat_counts"] = df["Category"].apply(lambda x: x.split(" - ")[0]).value_counts().to_dict()
 
 # ==========================================
-# SUMMARY CARDS & DUAL DOWNLOAD OPTIONS
+# SUMMARY CARDS & COMPACT DUAL DOWNLOAD BUTTONS
 # ==========================================
 if "excel_bytes_no_ss" in st.session_state:
     st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
@@ -391,22 +396,22 @@ if "excel_bytes_no_ss" in st.session_state:
         ]) + '</div>'
         st.markdown(cat_strip, unsafe_allow_html=True)
 
-    dl_col1, dl_col2 = st.columns(2)
+    # Compact content-sized buttons side-by-side
+    dl_col1, dl_col2, _ = st.columns([1.4, 1.4, 2.2])
     base_rep = st.session_state["report_name"]
 
     with dl_col1:
         st.download_button(
-            label="Issues Without Screenshot (Instant Download)",
+            label="Issues Without Screenshot",
             data=st.session_state["excel_bytes_no_ss"],
             file_name=f"{base_rep}_QC_Report.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            use_container_width=True
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         )
 
     with dl_col2:
         if "excel_bytes_with_ss" not in st.session_state:
-            if st.button("Prepare Issues With Screenshot", use_container_width=True):
-                with st.spinner("Highlighting issues on PDF pages & building Excel..."):
+            if st.button("Prepare Issues With Screenshot"):
+                with st.spinner("Highlighting issues on PDF pages..."):
                     with tempfile.TemporaryDirectory() as tmp_ss_dir:
                         tmp_pdf = os.path.join(tmp_ss_dir, "input.pdf")
                         tmp_xlsx = os.path.join(tmp_ss_dir, f"{base_rep}_QC_Report_With_Screenshots.xlsx")
@@ -426,11 +431,10 @@ if "excel_bytes_no_ss" in st.session_state:
                 st.rerun()
         else:
             st.download_button(
-                label="Download Issues With Screenshot",
+                label="Issues With Screenshot",
                 data=st.session_state["excel_bytes_with_ss"],
                 file_name=f"{base_rep}_QC_Report_With_Screenshots.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                use_container_width=True
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             )
 
 st.markdown(TAGLINE_HTML, unsafe_allow_html=True)
