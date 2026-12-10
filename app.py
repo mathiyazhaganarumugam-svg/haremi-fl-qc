@@ -1,7 +1,7 @@
 import os
 import tempfile
 import streamlit as st
-from haremi_fl_qc import run_full_qc, ensure_external_tools
+from haremi_fl_qc import run_full_qc, ensure_external_tools, export_issues_to_excel
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 LOCAL_JAR = os.path.join(BASE_DIR, "epubcheck-5.3.0", "epubcheck.jar")
@@ -11,9 +11,6 @@ EPUBCHECK_JAR = CLOUD_JAR if os.path.exists(CLOUD_JAR) else LOCAL_JAR
 st.set_page_config(page_title="Haremi Fixed Layout EPUB — QC Validator", layout="wide")
 
 
-# ==========================================
-# PRE-CACHE EXTERNAL TOOLS ONCE PER SERVER BOOT
-# ==========================================
 @st.cache_resource(show_spinner=False)
 def init_qc_tools(jar_path):
     try:
@@ -22,9 +19,6 @@ def init_qc_tools(jar_path):
         return jar_path, "ace", os.environ.copy()
 
 
-# ==========================================
-# CLEAN BLUE BENTO UI CUSTOM CSS
-# ==========================================
 st.markdown("""
 <style>
     .stApp {
@@ -41,7 +35,6 @@ st.markdown("""
         padding-bottom: 3.5rem !important;
     }
 
-    /* Clean Centered Title + Logo */
     .clean-title-wrap {
         display: flex;
         align-items: center;
@@ -69,24 +62,22 @@ st.markdown("""
         letter-spacing: -0.3px;
     }
 
-    /* Right-side Logout Button Styling */
     button[kind="secondary"] {
         background-color: #FFFFFF;
-        border: 1px solid #FECACA;
-        color: #DC2626;
+        border: 1px solid #BFDBFE;
+        color: #1E3A8A;
         border-radius: 10px;
         font-size: 13px;
         font-weight: 600;
-        padding: 6px 14px;
-        box-shadow: 0 2px 6px rgba(220, 38, 38, 0.08);
+        padding: 8px 16px;
+        box-shadow: 0 2px 6px rgba(30, 58, 138, 0.08);
     }
     button[kind="secondary"]:hover {
-        border-color: #DC2626;
-        background-color: #FEF2F2;
-        color: #B91C1C;
+        border-color: #2563EB;
+        background-color: #EFF6FF;
+        color: #1D4ED8;
     }
 
-    /* Login Form Bento Card */
     [data-testid="stForm"] {
         background: #FFFFFF;
         border-radius: 16px;
@@ -94,7 +85,6 @@ st.markdown("""
         border: 1px solid #BFDBFE;
         box-shadow: 0 6px 18px rgba(37, 99, 235, 0.08);
     }
-    /* Hide Streamlit's built-in "Press Enter to submit form" helper text */
     [data-testid="InputInstructions"] {
         display: none !important;
     }
@@ -109,12 +99,7 @@ st.markdown("""
         width: 100%;
         box-shadow: 0 4px 12px rgba(37, 99, 235, 0.3);
     }
-    [data-testid="stFormSubmitButton"] > button:hover {
-        box-shadow: 0 6px 18px rgba(37, 99, 235, 0.4);
-        color: #FFFFFF;
-    }
 
-    /* Grouped Background Container for 7-Module Strip */
     .bento-strip-container {
         background: linear-gradient(180deg, #DBEAFE 0%, #E0E7FF 100%);
         border: 1px solid #BFDBFE;
@@ -146,7 +131,6 @@ st.markdown("""
         margin-top: 3px;
     }
 
-    /* Bento Cards */
     .bento-card {
         background: #FFFFFF;
         border-radius: 14px;
@@ -176,7 +160,6 @@ st.markdown("""
         margin-top: 4px;
     }
 
-    /* File Uploader Styling */
     [data-testid="stFileUploader"] {
         background-color: #FFFFFF;
         padding: 12px;
@@ -185,17 +168,14 @@ st.markdown("""
         box-shadow: 0 4px 12px rgba(37, 99, 235, 0.04);
     }
 
-    /* Compact Primary & Download Buttons */
     div.stButton > button[kind="primary"], div.stDownloadButton > button {
         background: linear-gradient(135deg, #2563EB 0%, #1D4ED8 100%);
         color: #FFFFFF;
         border: none;
         border-radius: 12px;
-        padding: 10px 26px;
+        padding: 10px 22px;
         font-weight: 600;
         font-size: 14px;
-        width: auto !important;
-        min-width: 210px;
         box-shadow: 0 4px 12px rgba(37, 99, 235, 0.3);
     }
     div.stButton > button[kind="primary"]:hover, div.stDownloadButton > button:hover {
@@ -203,7 +183,6 @@ st.markdown("""
         color: #FFFFFF;
     }
 
-    /* Fixed Bottom-Left Tagline */
     .bottom-left-tagline {
         position: fixed;
         left: 24px;
@@ -237,16 +216,17 @@ HEADER_HTML = (
 TAGLINE_HTML = '<div class="bottom-left-tagline">Smarter Testing. Superior Quality. Faster Delivery.</div>'
 
 
-# ==========================================
-# LOGOUT CONFIRMATION DIALOG
-# ==========================================
 @st.dialog("Confirm Logout")
 def confirm_logout_dialog():
     st.write("Are you sure you want to logout?")
     y_col, n_col = st.columns(2)
     with y_col:
         if st.button("Yes", type="primary", use_container_width=True):
-            for k in ["authenticated", "excel_bytes", "report_name", "epub_name", "fail_count", "check_count", "is_clean", "cat_counts"]:
+            for k in [
+                "authenticated", "excel_bytes_no_ss", "excel_bytes_with_ss",
+                "report_name", "epub_name", "fail_count", "check_count",
+                "is_clean", "cat_counts", "qc_issues", "qc_spine", "saved_pdf_bytes"
+            ]:
                 st.session_state.pop(k, None)
             st.rerun()
     with n_col:
@@ -254,9 +234,6 @@ def confirm_logout_dialog():
             st.rerun()
 
 
-# ==========================================
-# QC TEAM LOGIN
-# ==========================================
 TEAM_PASSWORD = os.environ.get("TEAM_PASSWORD", "Haremi@2026")
 
 if "authenticated" not in st.session_state:
@@ -274,12 +251,7 @@ if not st.session_state.authenticated:
                 'QC Team Login</div>',
                 unsafe_allow_html=True
             )
-            pwd = st.text_input(
-                "Enter Access Password",
-                type="password",
-                placeholder="",
-                autocomplete="new-password"
-            )
+            pwd = st.text_input("Enter Access Password", type="password", placeholder="", autocomplete="new-password")
             submitted = st.form_submit_button("Login to QC Validator")
 
             if submitted:
@@ -294,12 +266,8 @@ if not st.session_state.authenticated:
     st.markdown(TAGLINE_HTML, unsafe_allow_html=True)
     st.stop()
 
-# Warm up EPUBCheck & DAISY Ace quietly once logged in
 cached_jar, cached_ace_cmd, cached_env = init_qc_tools(EPUBCHECK_JAR)
 
-# ==========================================
-# HEADER ROW WITH RIGHT-SIDE LOGOUT BUTTON
-# ==========================================
 h_left, h_center, h_right = st.columns([1.2, 5, 1.2])
 with h_center:
     st.markdown(HEADER_HTML, unsafe_allow_html=True)
@@ -307,9 +275,6 @@ with h_right:
     if st.button("Logout", use_container_width=True):
         confirm_logout_dialog()
 
-# ==========================================
-# 7-MODULE BENTO STRIP
-# ==========================================
 checks = [
     ("01. Metadata", "ISBN, Title, Lang, Author"),
     ("02. Pagination", "Page & Word Count Sync"),
@@ -326,9 +291,6 @@ pills_html = '<div class="bento-strip-container">' + "".join([
 ]) + '</div>'
 st.markdown(pills_html, unsafe_allow_html=True)
 
-# ==========================================
-# UPLOAD GRID
-# ==========================================
 u_col1, u_col2 = st.columns(2)
 with u_col1:
     st.markdown('<div class="bento-card-title" style="text-align:left;">Step 1 — Input PDF</div>', unsafe_allow_html=True)
@@ -339,36 +301,46 @@ with u_col2:
 
 st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
 
-# ==========================================
-# RUN VALIDATION (VISIBLE ONLY AFTER BOTH FILES FINISH LOADING)
-# ==========================================
 if pdf_file is not None and epub_file is not None:
     if st.button("Run QC Validation", type="primary"):
-        with st.spinner("Running 7-Point QC & Accessibility Audit in parallel..."):
+        with st.spinner("Running 7-Point QC & Accessibility Audit..."):
             with tempfile.TemporaryDirectory() as tmpdir:
+                pdf_bytes = pdf_file.getvalue()
                 pdf_path = os.path.join(tmpdir, pdf_file.name)
                 epub_path = os.path.join(tmpdir, epub_file.name)
-                report_name = f"{os.path.splitext(epub_file.name)[0]}_QC_Report.xlsx"
-                excel_path = os.path.join(tmpdir, report_name)
+                base_name = os.path.splitext(epub_file.name)[0]
+                excel_path = os.path.join(tmpdir, f"{base_name}_QC_Report.xlsx")
 
                 with open(pdf_path, "wb") as f:
-                    f.write(pdf_file.getbuffer())
+                    f.write(pdf_bytes)
                 with open(epub_path, "wb") as f:
                     f.write(epub_file.getbuffer())
 
-                df = run_full_qc(
+                qc_result = run_full_qc(
                     pdf_path,
                     epub_path,
                     cached_jar,
                     excel_path,
                     tmpdir,
                     ace_cmd=cached_ace_cmd,
-                    ace_env=cached_env
+                    ace_env=cached_env,
+                    include_screenshots=False
                 )
 
+                if isinstance(qc_result, tuple):
+                    df, raw_issues, spine_files = qc_result
+                else:
+                    df = qc_result
+                    raw_issues, spine_files = [], []
+
                 with open(excel_path, "rb") as f:
-                    st.session_state["excel_bytes"] = f.read()
-                st.session_state["report_name"] = report_name
+                    st.session_state["excel_bytes_no_ss"] = f.read()
+
+                st.session_state.pop("excel_bytes_with_ss", None)
+                st.session_state["saved_pdf_bytes"] = pdf_bytes
+                st.session_state["qc_issues"] = raw_issues
+                st.session_state["qc_spine"] = spine_files
+                st.session_state["report_name"] = base_name
                 st.session_state["epub_name"] = epub_file.name
                 st.session_state["fail_count"] = len(df[df["Status"].isin(["FAIL", "ERROR", "FATAL"])])
                 st.session_state["check_count"] = len(df[df["Status"].isin(["CHECK", "WARNING"])])
@@ -376,9 +348,9 @@ if pdf_file is not None and epub_file is not None:
                 st.session_state["cat_counts"] = df["Category"].apply(lambda x: x.split(" - ")[0]).value_counts().to_dict()
 
 # ==========================================
-# SUMMARY CARDS & COMPACT DOWNLOAD BUTTON
+# SUMMARY CARDS & DUAL DOWNLOAD OPTIONS
 # ==========================================
-if "excel_bytes" in st.session_state:
+if "excel_bytes_no_ss" in st.session_state:
     st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
     m1, m2, m3 = st.columns(3)
     with m1:
@@ -419,11 +391,46 @@ if "excel_bytes" in st.session_state:
         ]) + '</div>'
         st.markdown(cat_strip, unsafe_allow_html=True)
 
-    st.download_button(
-        label=f"Download QC Report ({st.session_state['report_name']})",
-        data=st.session_state["excel_bytes"],
-        file_name=st.session_state["report_name"],
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-    )
+    dl_col1, dl_col2 = st.columns(2)
+    base_rep = st.session_state["report_name"]
+
+    with dl_col1:
+        st.download_button(
+            label="Issues Without Screenshot (Instant Download)",
+            data=st.session_state["excel_bytes_no_ss"],
+            file_name=f"{base_rep}_QC_Report.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True
+        )
+
+    with dl_col2:
+        if "excel_bytes_with_ss" not in st.session_state:
+            if st.button("Prepare Issues With Screenshot", use_container_width=True):
+                with st.spinner("Highlighting issues on PDF pages & building Excel..."):
+                    with tempfile.TemporaryDirectory() as tmp_ss_dir:
+                        tmp_pdf = os.path.join(tmp_ss_dir, "input.pdf")
+                        tmp_xlsx = os.path.join(tmp_ss_dir, f"{base_rep}_QC_Report_With_Screenshots.xlsx")
+                        with open(tmp_pdf, "wb") as f:
+                            f.write(st.session_state["saved_pdf_bytes"])
+
+                        export_issues_to_excel(
+                            issues=st.session_state["qc_issues"],
+                            excel_out_path=tmp_xlsx,
+                            pdf_path=tmp_pdf,
+                            spine_files=st.session_state["qc_spine"],
+                            work_dir=tmp_ss_dir,
+                            include_screenshots=True
+                        )
+                        with open(tmp_xlsx, "rb") as f:
+                            st.session_state["excel_bytes_with_ss"] = f.read()
+                st.rerun()
+        else:
+            st.download_button(
+                label="Download Issues With Screenshot",
+                data=st.session_state["excel_bytes_with_ss"],
+                file_name=f"{base_rep}_QC_Report_With_Screenshots.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True
+            )
 
 st.markdown(TAGLINE_HTML, unsafe_allow_html=True)
