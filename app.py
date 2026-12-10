@@ -12,7 +12,7 @@ st.set_page_config(page_title="Haremi Fixed Layout EPUB — QC Validator", layou
 
 
 @st.cache_resource(show_spinner=False)
-def init_qc_tools(jar_path):
+def init_qc_tools(jar_path, version="v3"):
     try:
         return ensure_external_tools(jar_path)
     except Exception:
@@ -62,6 +62,7 @@ st.markdown("""
         letter-spacing: -0.3px;
     }
 
+    /* Secondary Buttons (Logout & Prepare Screenshot) */
     button[kind="secondary"] {
         background-color: #FFFFFF;
         border: 1px solid #93C5FD;
@@ -179,6 +180,7 @@ st.markdown("""
         box-shadow: 0 4px 12px rgba(37, 99, 235, 0.04);
     }
 
+    /* Compact Content-Sized Primary & Download Buttons */
     div.stButton > button[kind="primary"], div.stDownloadButton > button {
         background: linear-gradient(135deg, #2563EB 0%, #1D4ED8 100%);
         color: #FFFFFF;
@@ -279,7 +281,7 @@ if not st.session_state.authenticated:
     st.markdown(TAGLINE_HTML, unsafe_allow_html=True)
     st.stop()
 
-cached_jar, cached_ace_cmd, cached_env = init_qc_tools(EPUBCHECK_JAR)
+cached_jar, cached_ace_cmd, cached_env = init_qc_tools(EPUBCHECK_JAR, version="v3")
 
 h_left, h_center, h_right = st.columns([1.2, 5, 1.2])
 with h_center:
@@ -360,6 +362,9 @@ if pdf_file is not None and epub_file is not None:
                 st.session_state["is_clean"] = (len(df) == 1 and df.iloc[0]["Status"] == "PASS")
                 st.session_state["cat_counts"] = df["Category"].apply(lambda x: x.split(" - ")[0]).value_counts().to_dict()
 
+# ==========================================
+# SUMMARY CARDS & COMPACT DUAL DOWNLOAD BUTTONS
+# ==========================================
 if "excel_bytes_no_ss" in st.session_state:
     st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
     m1, m2, m3 = st.columns(3)
