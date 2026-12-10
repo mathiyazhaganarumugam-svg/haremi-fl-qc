@@ -76,7 +76,7 @@ def contrast_ratio(rgb1, rgb2):
 
 
 def ensure_external_tools(epubcheck_jar):
-    """Download/install EPUBCheck & DAISY Ace once and cache paths."""
+    """Download/install EPUBCheck & DAISY Ace once and cache paths with headless Chromium wrapper."""
     if not os.path.exists(epubcheck_jar):
         cached_jar = "/tmp/epubcheck-5.3.0/epubcheck.jar"
         if not os.path.exists(cached_jar):
@@ -93,11 +93,27 @@ def ensure_external_tools(epubcheck_jar):
     ace_cmd = "ace"
     env = os.environ.copy()
     env["PUPPETEER_SKIP_CHROMIUM_DOWNLOAD"] = "true"
-    env["DBUS_SESSION_BUS_ADDRESS"] = "/dev/null"
+    env["DBUS_SESSION_BUS_ADDRESS"] = "disabled:"
+    env["DBUS_SYSTEM_BUS_ADDRESS"] = "disabled:"
+
+    real_chromium = None
     for chrom_path in ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"]:
         if os.path.exists(chrom_path):
-            env["PUPPETEER_EXECUTABLE_PATH"] = chrom_path
+            real_chromium = chrom_path
             break
+
+    # Create sandbox-free headless wrapper for Chromium so Puppeteer/DAISY Ace runs cleanly in Streamlit Cloud
+    if real_chromium:
+        wrapper_path = "/tmp/chromium_headless_wrapper.sh"
+        with open(wrapper_path, "w", encoding="utf-8") as wf:
+            wf.write(
+                f'#!/bin/sh\n'
+                f'exec "{real_chromium}" --no-sandbox --disable-setuid-sandbox '
+                f'--disable-dev-shm-usage --disable-gpu --no-zygote '
+                f'--ozone-platform=headless "$@"\n'
+            )
+        os.chmod(wrapper_path, 0o755)
+        env["PUPPETEER_EXECUTABLE_PATH"] = wrapper_path
 
     try:
         subprocess.run(["ace", "--version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, env=env)
@@ -153,7 +169,8 @@ def run_ace_task(ace_cmd, epub_path, work_dir, env):
     results = []
     ace_dir = os.path.join(work_dir, "ace_out")
     run_env = env.copy()
-    run_env["DBUS_SESSION_BUS_ADDRESS"] = "/dev/null"
+    run_env["DBUS_SESSION_BUS_ADDRESS"] = "disabled:"
+    run_env["DBUS_SYSTEM_BUS_ADDRESS"] = "disabled:"
 
     try:
         res_ace = subprocess.run(
@@ -180,9 +197,18 @@ def run_ace_task(ace_cmd, epub_path, work_dir, env):
                             ))
         elif res_ace.returncode != 0:
             err_txt = res_ace.stderr.decode("utf-8", errors="ignore").strip()[:220]
-            results.append(("DAISY Ace", "System", "Chromium Headless", err_txt or "Execution failed", "ERROR", "Add nodejs, npm, chromium, dbus-x11 to packages.txt & Reboot", None, ""))
+            results.append((
+                "DAISY Ace",
+                "System",
+                "Chromium Headless",
+                err_txt or "Execution failed",
+                "ERROR",
+                "Ensure packages.txt has nodejs, npm, chromium & Reboot app",
+                None,
+                ""
+            ))
     except Exception as e:
-        results.append(("DAISY Ace", "System", "DAISY Ace CLI", str(e), "ERROR", "Add nodejs, npm, chromium, dbus-x11 to packages.txt & Reboot", None, ""))
+        results.append(("DAISY Ace", "System", "DAISY Ace CLI", str(e), "ERROR", "DAISY Ace execution error", None, ""))
     return results
 
 
@@ -440,7 +466,6 @@ def export_issues_to_excel(issues, excel_out_path, pdf_path=None, spine_files=No
         os.makedirs(screenshots_dir, exist_ok=True)
         pdf_doc = fitz.open(pdf_path)
 
-        # Deduplicate identical (page_idx, highlight_text) renders for speed
         render_cache = {}
         for row_i, issue in enumerate(issues):
             p_idx = issue.get("_page_idx")
