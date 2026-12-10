@@ -11,6 +11,7 @@ from bs4 import BeautifulSoup
 import webcolors
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
+from openpyxl.drawing.image import Image as XLImage
 
 # Pre-compile regex patterns once
 RE_NON_ISBN = re.compile(r'[^0-9X]')
@@ -22,6 +23,7 @@ RE_BG_COLOR = re.compile(r'background-color\s*:\s*([^;}"\']+)')
 RE_OPACITY = re.compile(r'opacity\s*:\s*([0-9.]+)')
 RE_MERGED_TAGS = re.compile(r'>([A-Za-z0-9]+)</(?:span|div|p|a|b|i|em|strong)><(?:span|div|p|a|b|i|em|strong)[^>]*>([A-Za-z0-9]+)<')
 RE_RGB_NUMS = re.compile(r'[\d.]+')
+RE_PAGE_NUM = re.compile(r'Page\s+(\d+)', re.IGNORECASE)
 
 
 def parse_color(color_str):
@@ -117,7 +119,7 @@ def ensure_external_tools(epubcheck_jar):
 def run_epubcheck_task(epubcheck_jar, epub_path, work_dir):
     results = []
     if not os.path.exists(epubcheck_jar):
-        return [("EPUBCheck 5.3.0", "System", "JAR File", "Missing", "ERROR", "EPUBCheck JAR not found")]
+        return [("EPUBCheck 5.3.0", "System", "JAR File", "Missing", "ERROR", "EPUBCheck JAR not found", None, "")]
 
     ec_json = os.path.join(work_dir, "epubcheck.json")
     res = subprocess.run(
@@ -130,17 +132,20 @@ def run_epubcheck_task(epubcheck_jar, epub_path, work_dir):
                 sev = msg.get("severity", "ERROR")
                 if sev in ["FATAL", "ERROR", "WARNING"]:
                     loc = msg.get("locations", [{}])[0]
+                    loc_path = loc.get("path", "")
                     results.append((
                         f"EPUBCheck ({sev})",
-                        f"{loc.get('path','')} L:{loc.get('line','-')}",
+                        f"{loc_path} L:{loc.get('line','-')}",
                         "Valid EPUB",
                         msg.get("ID", ""),
                         sev,
-                        msg.get("message", "")
+                        msg.get("message", ""),
+                        None,
+                        ""
                     ))
     elif res.returncode != 0:
         err = res.stderr.decode("utf-8", errors="ignore")[:150]
-        results.append(("EPUBCheck 5.3.0", "System", "Java Runtime", err, "ERROR", "Add default-jre to packages.txt & Reboot app"))
+        results.append(("EPUBCheck 5.3.0", "System", "Java Runtime", err, "ERROR", "Add default-jre to packages.txt & Reboot app", None, ""))
     return results
 
 
@@ -169,13 +174,15 @@ def run_ace_task(ace_cmd, epub_path, work_dir, env):
                                 "Pass",
                                 sub.get("earl:test", {}).get("dct:title", ""),
                                 "FAIL",
-                                res.get("dct:description", "")
+                                res.get("dct:description", ""),
+                                None,
+                                ""
                             ))
         elif res_ace.returncode != 0:
             err_txt = res_ace.stderr.decode("utf-8", errors="ignore").strip()[:220]
-            results.append(("DAISY Ace", "System", "Chromium Headless", err_txt or "Execution failed", "ERROR", "Add nodejs, npm, chromium, dbus-x11 to packages.txt & Reboot"))
+            results.append(("DAISY Ace", "System", "Chromium Headless", err_txt or "Execution failed", "ERROR", "Add nodejs, npm, chromium, dbus-x11 to packages.txt & Reboot", None, ""))
     except Exception as e:
-        results.append(("DAISY Ace", "System", "DAISY Ace CLI", str(e), "ERROR", "Add nodejs, npm, chromium, dbus-x11 to packages.txt & Reboot"))
+        results.append(("DAISY Ace", "System", "DAISY Ace CLI", str(e), "ERROR", "Add nodejs, npm, chromium, dbus-x11 to packages.txt & Reboot", None, ""))
     return results
 
 
@@ -268,7 +275,7 @@ def resolve_element_colors(tag_parent, css_rules, page_bg_rgb):
     return fg_rgb, final_bg
 
 
-def check_word_merge_and_split(pdf_tokens, epub_tokens, page_label, log_fn):
+def check_word_merge_and_split(pdf_tokens, epub_tokens, page_idx, page_label, log_fn):
     """
     Bidirectional check comparing Input PDF words vs Output EPUB words:
     1. 2 words in PDF merged into 1 word in EPUB (e.g., 'New York' -> 'NewYork')
@@ -281,7 +288,7 @@ def check_word_merge_and_split(pdf_tokens, epub_tokens, page_label, log_fn):
 
     reported_pairs = set()
 
-    # Case A: 2 PDF words merged into 1 EPUB word (e.g. 'New' + 'York' -> 'NewYork')
+    # Case A: 2 PDF words merged into 1 EPUB word
     for i in range(len(pdf_tokens) - 1):
         w1, w2 = pdf_tokens[i], pdf_tokens[i + 1]
         combined_low = (w1 + w2).lower()
@@ -295,20 +302,20 @@ def check_word_merge_and_split(pdf_tokens, epub_tokens, page_label, log_fn):
                     f"{w1} {w2}",
                     f"{w1}{w2}",
                     "FAIL",
-                    f"2 words '{w1} {w2}' in PDF merged into single word tag '{w1}{w2}' in EPUB"
+                    f"2 words '{w1} {w2}' in PDF merged into single word tag '{w1}{w2}' in EPUB",
+                    page_idx=page_idx,
+                    highlight_text=f"{w1} {w2}"
                 )
 
-    # Case B: 1 PDF word split into 2 EPUB words (e.g. 'welcome' -> 'wel come')
+    # Case B: 1 PDF word split into 2 EPUB words
     for j in range(len(epub_tokens) - 1):
         e1, e2 = epub_tokens[j], epub_tokens[j + 1]
         joined_low = (e1 + e2).lower()
-        # Ignore hyphenation/valid separate words by requiring joined form to exist in PDF and NOT as separate pair in PDF
         if len(e1) >= 1 and len(e2) >= 1 and joined_low in pdf_set:
             if e1.lower() not in pdf_set or e2.lower() not in pdf_set:
                 key = ("split", e1.lower(), e2.lower())
                 if key not in reported_pairs:
                     reported_pairs.add(key)
-                    # Find original casing from PDF
                     orig_pdf_word = next((w for w in pdf_tokens if w.lower() == joined_low), e1 + e2)
                     log_fn(
                         "NVDA - Split Word (1-to-2)",
@@ -316,21 +323,105 @@ def check_word_merge_and_split(pdf_tokens, epub_tokens, page_label, log_fn):
                         orig_pdf_word,
                         f"{e1} {e2}",
                         "FAIL",
-                        f"Single word '{orig_pdf_word}' in PDF split into 2 word tags '{e1} {e2}' in EPUB; NVDA reads separately"
+                        f"Single word '{orig_pdf_word}' in PDF split into 2 word tags '{e1} {e2}' in EPUB; NVDA reads separately",
+                        page_idx=page_idx,
+                        highlight_text=orig_pdf_word
                     )
+
+
+def generate_issue_screenshot(pdf_doc, page_idx, highlight_text, out_img_path):
+    """
+    Renders the target PDF page, locates `highlight_text`, draws a red bounding box
+    and yellow highlight over the matching issue area, and crops a clean context image.
+    """
+    if page_idx is None or page_idx < 0 or page_idx >= len(pdf_doc):
+        return None
+
+    try:
+        page = pdf_doc[page_idx]
+        page_rect = page.rect
+        rects = []
+
+        if highlight_text:
+            clean_query = highlight_text.replace("[", "").replace("]", "").strip()
+            if clean_query:
+                rects = page.search_for(clean_query)
+                # Fallback: try searching individual words if full phrase didn't match
+                if not rects:
+                    words = [w for w in clean_query.split() if len(w) >= 3]
+                    for w in words[:2]:
+                        rects.extend(page.search_for(w))
+
+        # Build a temporary drawing shape on the page (without saving back to original PDF)
+        shape = page.new_shape()
+        if rects:
+            union_rect = fitz.Rect(rects[0])
+            for r in rects:
+                union_rect |= r
+                # Draw yellow highlight + bold red border around each matched term
+                box = fitz.Rect(r.x0 - 3, r.y0 - 2, r.x1 + 3, r.y1 + 2)
+                shape.draw_rect(box)
+                shape.finish(color=(0.86, 0.15, 0.15), fill=(1.0, 0.95, 0.2), fill_opacity=0.35, width=1.8)
+
+            shape.commit()
+
+            # Crop generous surrounding context around the highlighted region
+            pad_x = max(140, (page_rect.width - union_rect.width) * 0.28)
+            pad_y = 65
+            clip_rect = fitz.Rect(
+                max(0, union_rect.x0 - pad_x),
+                max(0, union_rect.y0 - pad_y),
+                min(page_rect.width, union_rect.x1 + pad_x),
+                min(page_rect.height, union_rect.y1 + pad_y)
+            )
+            pix = page.get_pixmap(dpi=130, clip=clip_rect)
+        else:
+            # No specific text box (e.g., whole-page or icon issue): draw red page frame & render thumbnail
+            frame = fitz.Rect(4, 4, page_rect.width - 4, page_rect.height - 4)
+            shape.draw_rect(frame)
+            shape.finish(color=(0.86, 0.15, 0.15), width=3.0)
+            shape.commit()
+            pix = page.get_pixmap(dpi=65)
+
+        pix.save(out_img_path)
+        return out_img_path
+    except Exception:
+        return None
+
+
+def resolve_page_index_from_location(location_str, spine_files):
+    """Infer 0-based PDF page index from location string or spine filename."""
+    if not location_str:
+        return None
+    m = RE_PAGE_NUM.search(location_str)
+    if m:
+        p_num = int(m.group(1))
+        if p_num >= 1:
+            return p_num - 1
+
+    # Match against spine filenames (for EPUBCheck / DAISY Ace file paths)
+    loc_norm = location_str.replace("\\", "/")
+    for idx, sp in enumerate(spine_files):
+        base_sp = os.path.basename(sp)
+        if sp in loc_norm or (base_sp and base_sp in loc_norm):
+            return idx
+    return None
 
 
 def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ace_cmd=None, ace_env=None):
     issues = []
 
-    def log(category, location, expected, actual, status="FAIL", remarks=""):
+    def log(category, location, expected, actual, status="FAIL", remarks="", page_idx=None, highlight_text=""):
         issues.append({
             "Category": category,
             "Page / File": location,
             "Expected (Input PDF / Standard)": expected,
             "Actual (Output EPUB)": actual,
             "Status": status,
-            "Remarks": remarks
+            "Remarks": remarks,
+            "Screenshot": "",
+            "_page_idx": page_idx,
+            "_highlight_text": highlight_text
         })
 
     if not ace_cmd or not ace_env:
@@ -376,17 +467,17 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
         pdf_isbn = RE_NON_ISBN.sub('', isbn_m.group(1)) if isbn_m else "Not in PDF text"
 
         if pdf_isbn != "Not in PDF text" and pdf_isbn != epub_isbn:
-            log("Metadata - ISBN", "content.opf", pdf_isbn, epub_isbn, "FAIL", "ISBN mismatch")
+            log("Metadata - ISBN", "content.opf", pdf_isbn, epub_isbn, "FAIL", "ISBN mismatch", page_idx=0, highlight_text=pdf_isbn)
         elif epub_isbn == "Missing":
-            log("Metadata - ISBN", "content.opf", pdf_isbn, epub_isbn, "FAIL", "ISBN missing")
+            log("Metadata - ISBN", "content.opf", pdf_isbn, epub_isbn, "FAIL", "ISBN missing", page_idx=0, highlight_text="ISBN")
 
         pdf_title = pdf_meta.get("title", "").strip()
         if pdf_title and pdf_title.lower() != epub_title.lower():
-            log("Metadata - Title", "content.opf", pdf_title, epub_title, "CHECK", "Title differs from PDF metadata")
+            log("Metadata - Title", "content.opf", pdf_title, epub_title, "CHECK", "Title differs from PDF metadata", page_idx=0, highlight_text=pdf_title)
 
         pdf_author = pdf_meta.get("author", "").strip()
         if pdf_author and pdf_author.lower() != epub_author.lower():
-            log("Metadata - Author", "content.opf", pdf_author, epub_author, "CHECK", "Author differs from PDF metadata")
+            log("Metadata - Author", "content.opf", pdf_author, epub_author, "CHECK", "Author differs from PDF metadata", page_idx=0, highlight_text=pdf_author)
 
         if epub_lang == "Missing" or len(epub_lang) < 2:
             log("Metadata - Language", "content.opf", "ISO Code (e.g., en)", epub_lang, "FAIL", "Invalid language")
@@ -413,7 +504,6 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
         page_epub_tokens = {}
 
         for idx in range(min(len(pdf_doc), len(spine_files))):
-            # Join hyphenated line-breaks in PDF before tokenizing so natural line wraps aren't flagged as split words
             raw_pdf_txt = re.sub(r'([A-Za-z])-\s*\n\s*([A-Za-z])', r'\1\2', pdf_doc[idx].get_text())
             pdf_tokens = RE_WORDS.findall(raw_pdf_txt)
             page_pdf_tokens[idx] = pdf_tokens
@@ -423,7 +513,6 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
             if not soup:
                 continue
 
-            # Extract text preserving space between block/inline tags so tag splits are detected accurately
             epub_spaced_txt = " ".join(soup.stripped_strings)
             epub_tokens = RE_WORDS.findall(epub_spaced_txt)
             page_epub_tokens[idx] = epub_tokens
@@ -431,7 +520,17 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
             if len(pdf_tokens) > 0:
                 diff = abs(len(pdf_tokens) - len(epub_tokens)) / len(pdf_tokens)
                 if diff > 0.15:
-                    log("Pagination - Content", f"Page {idx+1} ({spine_files[idx]})", f"~{len(pdf_tokens)} words", f"~{len(epub_tokens)} words", "FAIL", f"{int(diff*100)}% content difference")
+                    sample_phrase = " ".join(pdf_tokens[:4])
+                    log(
+                        "Pagination - Content",
+                        f"Page {idx+1} ({spine_files[idx]})",
+                        f"~{len(pdf_tokens)} words",
+                        f"~{len(epub_tokens)} words",
+                        "FAIL",
+                        f"{int(diff*100)}% content difference",
+                        page_idx=idx,
+                        highlight_text=sample_phrase
+                    )
 
         # ==========================================
         # 3. TOC CONTENT & NAVIGATION CHECK
@@ -454,24 +553,25 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
                 href = link.get("href", "")
                 t_file, _, t_id = href.partition("#")
                 full_t = os.path.normpath(os.path.join(os.path.dirname(nav_path), t_file)).replace("\\", "/")
+                exp_p_idx = (pdf_toc[i][2] - 1) if (i < len(pdf_toc) and pdf_toc[i][2] >= 1) else None
 
                 if full_t not in zip_names:
-                    log("TOC - Broken Link", title, "Valid file", href, "FAIL", "Target XHTML missing")
+                    log("TOC - Broken Link", title, "Valid file", href, "FAIL", "Target XHTML missing", page_idx=exp_p_idx, highlight_text=title)
                     continue
 
                 t_soup = parsed_pages.get(full_t) or BeautifulSoup(epub_zip.read(full_t).decode("utf-8"), "lxml")
                 if t_id and not t_soup.find(id=t_id):
-                    log("TOC - Broken Anchor", title, f"#{t_id}", "Missing ID", "FAIL", "Anchor ID not found")
+                    log("TOC - Broken Anchor", title, f"#{t_id}", "Missing ID", "FAIL", "Anchor ID not found", page_idx=exp_p_idx, highlight_text=title)
 
                 if i < len(pdf_toc):
                     exp_title, exp_page = pdf_toc[i][1].strip(), pdf_toc[i][2]
                     if exp_title.lower() != title.lower():
-                        log("TOC - Label", f"Item {i+1}", exp_title, title, "FAIL", "TOC text mismatch")
+                        log("TOC - Label", f"Item {i+1}", exp_title, title, "FAIL", "TOC text mismatch", page_idx=exp_p_idx, highlight_text=exp_title)
                     rel_t = os.path.relpath(full_t, opf_dir).replace("\\", "/")
                     if rel_t in spine_files:
                         act_page = spine_files.index(rel_t) + 1
                         if act_page != exp_page:
-                            log("TOC - Page Link", title, f"Page {exp_page}", f"Page {act_page}", "FAIL", "Links to wrong page")
+                            log("TOC - Page Link", title, f"Page {exp_page}", f"Page {act_page}", "FAIL", "Links to wrong page", page_idx=exp_p_idx, highlight_text=exp_title)
 
         # ==========================================
         # 4. WCAG 2.1 CONTRAST & 5. NVDA SPEECH / WORD TAG CHECK
@@ -521,13 +621,22 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
 
             # 5A. Adjacent Tag Without Space (Direct HTML level merge)
             for w1, w2 in RE_MERGED_TAGS.findall(raw_html):
-                log("NVDA - Merged Words (2-to-1)", page_label, f"{w1} {w2}", f"{w1}{w2}", "FAIL", "Missing space between adjacent tags; NVDA merges 2 words into 1")
+                log(
+                    "NVDA - Merged Words (2-to-1)",
+                    page_label,
+                    f"{w1} {w2}",
+                    f"{w1}{w2}",
+                    "FAIL",
+                    "Missing space between adjacent tags; NVDA merges 2 words into 1",
+                    page_idx=idx,
+                    highlight_text=f"{w1} {w2}"
+                )
 
             # 5B. PDF vs EPUB Word Merge (2-to-1) & Word Split (1-to-2) Check
             if idx < len(pdf_doc):
                 pdf_tokens = page_pdf_tokens.get(idx, [])
                 epub_tokens = page_epub_tokens.get(idx, [])
-                check_word_merge_and_split(pdf_tokens, epub_tokens, page_label, log)
+                check_word_merge_and_split(pdf_tokens, epub_tokens, idx, page_label, log)
 
                 # 5C. Missing Inline Letter / Icon Between Words
                 epub_token_set = set(t.lower() for t in epub_tokens)
@@ -543,7 +652,9 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
                                 f"{prev_w} [{mid_tok}] {next_w}",
                                 f"{prev_w} {next_w}",
                                 "FAIL",
-                                f"Letter/icon '{mid_tok}' between '{prev_w}' and '{next_w}' in PDF is missing in EPUB code (NVDA skips it)"
+                                f"Letter/icon '{mid_tok}' between '{prev_w}' and '{next_w}' in PDF is missing in EPUB code (NVDA skips it)",
+                                page_idx=idx,
+                                highlight_text=f"{prev_w} {mid_tok} {next_w}"
                             )
 
                 pdf_small_icons = 0
@@ -563,18 +674,20 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
                         f"{pdf_small_icons} inline icon(s) from PDF",
                         f"{len(epub_accessible_imgs)} accessible <img> in EPUB",
                         "FAIL",
-                        "Inline icon(s) from PDF were flattened into background without <img>/alt code; NVDA cannot read them"
+                        "Inline icon(s) from PDF were flattened into background without <img>/alt code; NVDA cannot read them",
+                        page_idx=idx,
+                        highlight_text=""
                     )
 
             # 5D. Image Alt & Empty Alt (Skipped Inline Icon) Check
             for img in soup.find_all("img"):
                 src = img.get("src", "")
+                parent_txt = img.parent.get_text(strip=True)[:40] if img.parent else ""
                 if not img.has_attr("alt"):
-                    log("NVDA - Image Alt", page_label, "alt attribute", "Missing", "FAIL", f"Image {src} has no alt")
+                    log("NVDA - Image Alt", page_label, "alt attribute", "Missing", "FAIL", f"Image {src} has no alt", page_idx=idx, highlight_text=parent_txt)
                 elif img.get("alt", "").strip() == "":
                     prev_txt = img.previous_sibling.strip() if isinstance(img.previous_sibling, str) else ""
                     next_txt = img.next_sibling.strip() if isinstance(img.next_sibling, str) else ""
-                    parent_txt = img.parent.get_text(strip=True) if img.parent else ""
                     if prev_txt or next_txt or parent_txt:
                         log(
                             "NVDA - Skipped Inline Icon",
@@ -582,13 +695,15 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
                             "Descriptive alt text",
                             'alt="" (Empty)',
                             "FAIL",
-                            f"Inline icon '{src}' between text has empty alt=''; NVDA skips reading it"
+                            f"Inline icon '{src}' between text has empty alt=''; NVDA skips reading it",
+                            page_idx=idx,
+                            highlight_text=parent_txt
                         )
 
             # 5E. Inline SVG & Empty Glyph/Icon Tag Check
             for svg in soup.find_all("svg"):
                 has_label = svg.get("aria-label") or svg.get("aria-labelledby") or svg.find("title")
-                parent_txt = svg.parent.get_text(strip=True) if svg.parent else ""
+                parent_txt = svg.parent.get_text(strip=True)[:40] if svg.parent else ""
                 if not has_label and parent_txt:
                     log(
                         "NVDA - Skipped SVG Icon",
@@ -596,7 +711,9 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
                         "aria-label or <title>",
                         "Unlabeled <svg>",
                         "FAIL",
-                        "Inline SVG icon next to text has no accessible label; NVDA skips it"
+                        "Inline SVG icon next to text has no accessible label; NVDA skips it",
+                        page_idx=idx,
+                        highlight_text=parent_txt
                     )
 
             for icon_tag in soup.find_all(["span", "i"]):
@@ -605,13 +722,16 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
                     style_str = icon_tag.get("style", "").lower()
                     if ("icon" in cls_str or "char" in cls_str or "glyph" in cls_str or "background-image" in style_str):
                         if not icon_tag.get("aria-label"):
+                            parent_txt = icon_tag.parent.get_text(strip=True)[:40] if icon_tag.parent else ""
                             log(
                                 "NVDA - Skipped Glyph/Icon",
                                 page_label,
                                 "aria-label attribute",
                                 f"Empty <{icon_tag.name}>",
                                 "FAIL",
-                                f"Empty icon element ({cls_str or 'inline style'}) has no aria-label; NVDA skips it"
+                                f"Empty icon element ({cls_str or 'inline style'}) has no aria-label; NVDA skips it",
+                                page_idx=idx,
+                                highlight_text=parent_txt
                             )
 
             # 4. WCAG 2.1 Contrast Check
@@ -637,10 +757,10 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
                         ">= 4.5:1",
                         f"{ratio:.2f}:1",
                         "FAIL",
-                        f"Low contrast (RGB {fg_rgb} on RGB {bg_rgb}) for '{txt[:25]}'"
+                        f"Low contrast (RGB {fg_rgb} on RGB {bg_rgb}) for '{txt[:25]}'",
+                        page_idx=idx,
+                        highlight_text=txt[:40]
                     )
-
-    pdf_doc.close()
 
     # Collect parallel results from EPUBCheck & DAISY Ace
     for item in future_ec.result():
@@ -650,9 +770,44 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
     executor.shutdown(wait=False)
 
     # ==========================================
-    # EXPORT FORMATTED EXCEL
+    # GENERATE HIGHLIGHTED SCREENSHOTS FOR EVERY ISSUE
     # ==========================================
-    df = pd.DataFrame(issues) if issues else pd.DataFrame([{"Category": "All", "Status": "PASS", "Remarks": "No issues found!"}])
+    screenshots_dir = os.path.join(work_dir, "issue_screenshots")
+    os.makedirs(screenshots_dir, exist_ok=True)
+    screenshot_paths = []
+
+    for row_i, issue in enumerate(issues):
+        p_idx = issue.get("_page_idx")
+        if p_idx is None:
+            p_idx = resolve_page_index_from_location(issue.get("Page / File", ""), spine_files)
+
+        if p_idx is not None and 0 <= p_idx < len(pdf_doc):
+            img_file = os.path.join(screenshots_dir, f"issue_{row_i}.png")
+            saved_img = generate_issue_screenshot(pdf_doc, p_idx, issue.get("_highlight_text", ""), img_file)
+            screenshot_paths.append(saved_img)
+        else:
+            screenshot_paths.append(None)
+
+    pdf_doc.close()
+
+    # ==========================================
+    # EXPORT FORMATTED EXCEL WITH EMBEDDED SCREENSHOTS
+    # ==========================================
+    if issues:
+        clean_rows = []
+        for idx_r, item in enumerate(issues):
+            clean_rows.append({
+                "Category": item["Category"],
+                "Page / File": item["Page / File"],
+                "Expected (Input PDF / Standard)": item["Expected (Input PDF / Standard)"],
+                "Actual (Output EPUB)": item["Actual (Output EPUB)"],
+                "Status": item["Status"],
+                "Remarks": item["Remarks"],
+                "Screenshot": "No page preview" if screenshot_paths[idx_r] is None else ""
+            })
+        df = pd.DataFrame(clean_rows)
+    else:
+        df = pd.DataFrame([{"Category": "All", "Status": "PASS", "Remarks": "No issues found!"}])
 
     header_font = Font(bold=True, color="FFFFFF", size=11)
     header_fill = PatternFill(start_color="1E3A8A", end_color="1E3A8A", fill_type="solid")
@@ -665,8 +820,12 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
         bottom=Side(style="thin", color="D1D5DB")
     )
 
-    def format_worksheet(ws, dataframe):
+    def format_worksheet(ws, dataframe, row_img_paths):
         ws.row_dimensions[1].height = 26
+        has_ss_col = "Screenshot" in dataframe.columns
+        ss_col_idx = list(dataframe.columns).index("Screenshot") + 1 if has_ss_col else None
+        ss_col_letter = get_column_letter(ss_col_idx) if ss_col_idx else None
+
         for col_idx, col_name in enumerate(dataframe.columns, start=1):
             col_letter = get_column_letter(col_idx)
             header_cell = ws[f"{col_letter}1"]
@@ -674,6 +833,10 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
             header_cell.fill = header_fill
             header_cell.alignment = header_align
             header_cell.border = thin_border
+
+            if col_name == "Screenshot":
+                ws.column_dimensions[col_letter].width = 44
+                continue
 
             max_len = len(str(col_name))
             for row_idx in range(2, len(dataframe) + 2):
@@ -684,18 +847,42 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
                 if val_len > max_len:
                     max_len = val_len
 
-            ws.column_dimensions[col_letter].width = min(max(max_len + 5, 14), 55)
+            ws.column_dimensions[col_letter].width = min(max(max_len + 5, 14), 52)
+
+        # Embed highlighted screenshots into Screenshot column
+        if has_ss_col:
+            for r_offset, img_path in enumerate(row_img_paths):
+                excel_row = r_offset + 2
+                sc_cell = ws[f"{ss_col_letter}{excel_row}"]
+                sc_cell.alignment = Alignment(horizontal="center", vertical="center")
+                sc_cell.border = thin_border
+
+                if img_path and os.path.exists(img_path):
+                    try:
+                        xl_img = XLImage(img_path)
+                        # Scale image cleanly to fit column width (~290px max width, ~110px max height)
+                        max_w, max_h = 290, 110
+                        scale = min(max_w / xl_img.width, max_h / xl_img.height, 1.0)
+                        xl_img.width = int(xl_img.width * scale)
+                        xl_img.height = int(xl_img.height * scale)
+
+                        ws.row_dimensions[excel_row].height = max(xl_img.height * 0.78 + 10, 48)
+                        ws.add_image(xl_img, f"{ss_col_letter}{excel_row}")
+                    except Exception:
+                        sc_cell.value = "Screenshot render error"
 
         ws.freeze_panes = "A2"
 
     with pd.ExcelWriter(excel_out_path, engine="openpyxl") as writer:
         df.to_excel(writer, sheet_name="All_Issues_Summary", index=False)
-        format_worksheet(writer.sheets["All_Issues_Summary"], df)
+        format_worksheet(writer.sheets["All_Issues_Summary"], df, screenshot_paths)
 
         for cat in df["Category"].apply(lambda x: x.split(" - ")[0]).unique():
-            sub_df = df[df["Category"].str.startswith(cat)]
+            mask = df["Category"].str.startswith(cat)
+            sub_df = df[mask].reset_index(drop=True)
+            sub_imgs = [screenshot_paths[i] for i, m in enumerate(mask) if m]
             s_name = re.sub(r'[\\/*?:\[\]]', '', cat)[:30]
             sub_df.to_excel(writer, sheet_name=s_name, index=False)
-            format_worksheet(writer.sheets[s_name], sub_df)
+            format_worksheet(writer.sheets[s_name], sub_df, sub_imgs)
 
     return df
