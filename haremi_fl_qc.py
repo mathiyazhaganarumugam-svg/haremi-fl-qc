@@ -204,6 +204,49 @@ def get_page_dominant_bg(pdf_page):
         return (255, 255, 255)
 
 
+def extract_pdf_non_image_text_and_images(pdf_page):
+    """
+    Separates image regions from normal text on a PDF page:
+    - Collects bounding boxes of real images on the page (ignoring full-page background scans).
+    - Excludes words that sit inside/over image rectangles so text inside images is treated as part of the image.
+    - Returns (clean_non_image_text, visible_image_count).
+    """
+    page_area = abs(pdf_page.rect) or 1.0
+    image_rects = []
+
+    for img_info in pdf_page.get_images(full=True):
+        xref = img_info[0]
+        try:
+            rects = pdf_page.get_image_rects(xref)
+            for r in rects:
+                r_area = abs(r)
+                # Ignore tiny decorative artifacts (<10x10pt) and full-page background layer (>92% page area)
+                if r.width >= 10 and r.height >= 10 and (r_area / page_area) < 0.92:
+                    image_rects.append(r)
+        except Exception:
+            continue
+
+    # Deduplicate overlapping image rects
+    unique_img_rects = []
+    for r in image_rects:
+        if not any(abs(r & ur) > 0.75 * abs(r) for ur in unique_img_rects):
+            unique_img_rects.append(r)
+
+    # Extract words and exclude any word whose center falls inside an image rectangle
+    words = pdf_page.get_text("words")  # (x0, y0, x1, y1, word, block_no, line_no, word_no)
+    kept_words = []
+    for w in words:
+        wx0, wy0, wx1, wy1, word_txt = w[0], w[1], w[2], w[3], w[4]
+        w_center = fitz.Point((wx0 + wx1) / 2.0, (wy0 + wy1) / 2.0)
+        inside_image = any(ir.contains(w_center) for ir in unique_img_rects)
+        if not inside_image:
+            kept_words.append(word_txt)
+
+    clean_text = " ".join(kept_words)
+    clean_text = re.sub(r'([A-Za-z])-\s+([A-Za-z])', r'\1\2', clean_text)
+    return clean_text, len(unique_img_rects)
+
+
 def resolve_element_colors(tag_parent, css_rules, page_bg_rgb):
     """
     Walk up parent chain to resolve foreground & background colors.
@@ -346,26 +389,22 @@ def generate_issue_screenshot(pdf_doc, page_idx, highlight_text, out_img_path):
             clean_query = highlight_text.replace("[", "").replace("]", "").strip()
             if clean_query:
                 rects = page.search_for(clean_query)
-                # Fallback: try searching individual words if full phrase didn't match
                 if not rects:
                     words = [w for w in clean_query.split() if len(w) >= 3]
                     for w in words[:2]:
                         rects.extend(page.search_for(w))
 
-        # Build a temporary drawing shape on the page (without saving back to original PDF)
         shape = page.new_shape()
         if rects:
             union_rect = fitz.Rect(rects[0])
             for r in rects:
                 union_rect |= r
-                # Draw yellow highlight + bold red border around each matched term
                 box = fitz.Rect(r.x0 - 3, r.y0 - 2, r.x1 + 3, r.y1 + 2)
                 shape.draw_rect(box)
                 shape.finish(color=(0.86, 0.15, 0.15), fill=(1.0, 0.95, 0.2), fill_opacity=0.35, width=1.8)
 
             shape.commit()
 
-            # Crop generous surrounding context around the highlighted region
             pad_x = max(140, (page_rect.width - union_rect.width) * 0.28)
             pad_y = 65
             clip_rect = fitz.Rect(
@@ -376,7 +415,6 @@ def generate_issue_screenshot(pdf_doc, page_idx, highlight_text, out_img_path):
             )
             pix = page.get_pixmap(dpi=130, clip=clip_rect)
         else:
-            # No specific text box (e.g., whole-page or icon issue): draw red page frame & render thumbnail
             frame = fitz.Rect(4, 4, page_rect.width - 4, page_rect.height - 4)
             shape.draw_rect(frame)
             shape.finish(color=(0.86, 0.15, 0.15), width=3.0)
@@ -399,7 +437,6 @@ def resolve_page_index_from_location(location_str, spine_files):
         if p_num >= 1:
             return p_num - 1
 
-    # Match against spine filenames (for EPUBCheck / DAISY Ace file paths)
     loc_norm = location_str.replace("\\", "/")
     for idx, sp in enumerate(spine_files):
         base_sp = os.path.basename(sp)
@@ -495,7 +532,7 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
                 parsed_pages[x_path] = BeautifulSoup(raw_html, "lxml")
 
         # ==========================================
-        # 2. PAGINATION & MISSING CONTENT CHECK
+        # 2. PAGINATION (IMAGE COUNT & NON-IMAGE TEXT SYNC)
         # ==========================================
         if len(pdf_doc) != len(spine_files):
             log("Pagination - Count", "Spine", f"{len(pdf_doc)} Pages", f"{len(spine_files)} XHTMLs", "FAIL", "Page count mismatch")
@@ -504,8 +541,9 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
         page_epub_tokens = {}
 
         for idx in range(min(len(pdf_doc), len(spine_files))):
-            raw_pdf_txt = re.sub(r'([A-Za-z])-\s*\n\s*([A-Za-z])', r'\1\2', pdf_doc[idx].get_text())
-            pdf_tokens = RE_WORDS.findall(raw_pdf_txt)
+            # Exclude text sitting inside/over image regions so image text is treated strictly as image
+            clean_pdf_txt, pdf_img_count = extract_pdf_non_image_text_and_images(pdf_doc[idx])
+            pdf_tokens = RE_WORDS.findall(clean_pdf_txt)
             page_pdf_tokens[idx] = pdf_tokens
 
             xhtml_path = os.path.normpath(os.path.join(opf_dir, spine_files[idx])).replace("\\", "/")
@@ -517,6 +555,21 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
             epub_tokens = RE_WORDS.findall(epub_spaced_txt)
             page_epub_tokens[idx] = epub_tokens
 
+            # Compare image count between Input PDF page & Output EPUB XHTML
+            epub_img_count = len(soup.find_all(["img", "svg"]))
+            if pdf_img_count != epub_img_count:
+                log(
+                    "Pagination - Images",
+                    f"Page {idx+1} ({spine_files[idx]})",
+                    f"{pdf_img_count} image(s)",
+                    f"{epub_img_count} image(s)",
+                    "FAIL",
+                    f"Image count mismatch (PDF has {pdf_img_count} image(s), EPUB has {epub_img_count})",
+                    page_idx=idx,
+                    highlight_text=""
+                )
+
+            # Compare body text content (excluding text embedded on images)
             if len(pdf_tokens) > 0:
                 diff = abs(len(pdf_tokens) - len(epub_tokens)) / len(pdf_tokens)
                 if diff > 0.15:
@@ -524,10 +577,10 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
                     log(
                         "Pagination - Content",
                         f"Page {idx+1} ({spine_files[idx]})",
-                        f"~{len(pdf_tokens)} words",
+                        f"~{len(pdf_tokens)} words (excl. image text)",
                         f"~{len(epub_tokens)} words",
                         "FAIL",
-                        f"{int(diff*100)}% content difference",
+                        f"{int(diff*100)}% body text difference",
                         page_idx=idx,
                         highlight_text=sample_phrase
                     )
@@ -860,7 +913,6 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
                 if img_path and os.path.exists(img_path):
                     try:
                         xl_img = XLImage(img_path)
-                        # Scale image cleanly to fit column width (~290px max width, ~110px max height)
                         max_w, max_h = 290, 110
                         scale = min(max_w / xl_img.width, max_h / xl_img.height, 1.0)
                         xl_img.width = int(xl_img.width * scale)
