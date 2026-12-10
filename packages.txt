@@ -3,3 +3,4 @@ nodejs
 npm
 chromium
 dbus-x11
+xvfb
