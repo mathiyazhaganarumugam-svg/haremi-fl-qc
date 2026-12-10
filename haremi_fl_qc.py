@@ -207,8 +207,7 @@ def get_page_dominant_bg(pdf_page):
 def extract_pdf_non_image_text_and_images(pdf_page):
     """
     Separates image regions from normal text on a PDF page:
-    - Collects bounding boxes of real images on the page (ignoring full-page background scans).
-    - Excludes words that sit inside/over image rectangles so text inside images is treated as part of the image.
+    - Excludes words sitting inside/over image rectangles so image text is treated strictly as image.
     - Returns (clean_non_image_text, visible_image_count).
     """
     page_area = abs(pdf_page.rect) or 1.0
@@ -220,20 +219,17 @@ def extract_pdf_non_image_text_and_images(pdf_page):
             rects = pdf_page.get_image_rects(xref)
             for r in rects:
                 r_area = abs(r)
-                # Ignore tiny decorative artifacts (<10x10pt) and full-page background layer (>92% page area)
                 if r.width >= 10 and r.height >= 10 and (r_area / page_area) < 0.92:
                     image_rects.append(r)
         except Exception:
             continue
 
-    # Deduplicate overlapping image rects
     unique_img_rects = []
     for r in image_rects:
         if not any(abs(r & ur) > 0.75 * abs(r) for ur in unique_img_rects):
             unique_img_rects.append(r)
 
-    # Extract words and exclude any word whose center falls inside an image rectangle
-    words = pdf_page.get_text("words")  # (x0, y0, x1, y1, word, block_no, line_no, word_no)
+    words = pdf_page.get_text("words")
     kept_words = []
     for w in words:
         wx0, wy0, wx1, wy1, word_txt = w[0], w[1], w[2], w[3], w[4]
@@ -248,11 +244,6 @@ def extract_pdf_non_image_text_and_images(pdf_page):
 
 
 def resolve_element_colors(tag_parent, css_rules, page_bg_rgb):
-    """
-    Walk up parent chain to resolve foreground & background colors.
-    Skips invisible/transparent overlay layers (opacity:0, transparent fill).
-    Falls back to actual sampled page background RGB.
-    """
     fg_rgb = None
     bg_rgb = None
     has_explicit_fg = False
@@ -319,19 +310,12 @@ def resolve_element_colors(tag_parent, css_rules, page_bg_rgb):
 
 
 def check_word_merge_and_split(pdf_tokens, epub_tokens, page_idx, page_label, log_fn):
-    """
-    Bidirectional check comparing Input PDF words vs Output EPUB words:
-    1. 2 words in PDF merged into 1 word in EPUB (e.g., 'New York' -> 'NewYork')
-    2. 1 word in PDF split into 2 words in EPUB (e.g., 'reading' -> 'read ing')
-    """
     pdf_lower = [w.lower() for w in pdf_tokens]
     epub_lower = [w.lower() for w in epub_tokens]
     pdf_set = set(pdf_lower)
     epub_set = set(epub_lower)
-
     reported_pairs = set()
 
-    # Case A: 2 PDF words merged into 1 EPUB word
     for i in range(len(pdf_tokens) - 1):
         w1, w2 = pdf_tokens[i], pdf_tokens[i + 1]
         combined_low = (w1 + w2).lower()
@@ -350,7 +334,6 @@ def check_word_merge_and_split(pdf_tokens, epub_tokens, page_idx, page_label, lo
                     highlight_text=f"{w1} {w2}"
                 )
 
-    # Case B: 1 PDF word split into 2 EPUB words
     for j in range(len(epub_tokens) - 1):
         e1, e2 = epub_tokens[j], epub_tokens[j + 1]
         joined_low = (e1 + e2).lower()
@@ -374,8 +357,8 @@ def check_word_merge_and_split(pdf_tokens, epub_tokens, page_idx, page_label, lo
 
 def generate_issue_screenshot(pdf_doc, page_idx, highlight_text, out_img_path):
     """
-    Renders the target PDF page, locates `highlight_text`, draws a red bounding box
-    and yellow highlight over the matching issue area, and crops a clean context image.
+    Renders the target PDF page, highlights matching text with a red box + yellow tint,
+    and saves a fast lightweight JPEG image.
     """
     if page_idx is None or page_idx < 0 or page_idx >= len(pdf_doc):
         return None
@@ -406,29 +389,28 @@ def generate_issue_screenshot(pdf_doc, page_idx, highlight_text, out_img_path):
             shape.commit()
 
             pad_x = max(140, (page_rect.width - union_rect.width) * 0.28)
-            pad_y = 65
+            pad_y = 60
             clip_rect = fitz.Rect(
                 max(0, union_rect.x0 - pad_x),
                 max(0, union_rect.y0 - pad_y),
                 min(page_rect.width, union_rect.x1 + pad_x),
                 min(page_rect.height, union_rect.y1 + pad_y)
             )
-            pix = page.get_pixmap(dpi=130, clip=clip_rect)
+            pix = page.get_pixmap(dpi=100, clip=clip_rect)
         else:
             frame = fitz.Rect(4, 4, page_rect.width - 4, page_rect.height - 4)
             shape.draw_rect(frame)
             shape.finish(color=(0.86, 0.15, 0.15), width=3.0)
             shape.commit()
-            pix = page.get_pixmap(dpi=65)
+            pix = page.get_pixmap(dpi=55)
 
-        pix.save(out_img_path)
+        pix.save(out_img_path, jpg_quality=80)
         return out_img_path
     except Exception:
         return None
 
 
 def resolve_page_index_from_location(location_str, spine_files):
-    """Infer 0-based PDF page index from location string or spine filename."""
     if not location_str:
         return None
     m = RE_PAGE_NUM.search(location_str)
@@ -445,419 +427,50 @@ def resolve_page_index_from_location(location_str, spine_files):
     return None
 
 
-def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ace_cmd=None, ace_env=None):
-    issues = []
+def export_issues_to_excel(issues, excel_out_path, pdf_path=None, spine_files=None, work_dir=None, include_screenshots=False):
+    """
+    Exports QC issues to a formatted Excel workbook.
+    - When `include_screenshots=False`: exports immediately without Screenshot column.
+    - When `include_screenshots=True`: renders highlighted PDF screenshots and embeds them in Column G (`Screenshot`).
+    """
+    screenshot_paths = [None] * len(issues)
 
-    def log(category, location, expected, actual, status="FAIL", remarks="", page_idx=None, highlight_text=""):
-        issues.append({
-            "Category": category,
-            "Page / File": location,
-            "Expected (Input PDF / Standard)": expected,
-            "Actual (Output EPUB)": actual,
-            "Status": status,
-            "Remarks": remarks,
-            "Screenshot": "",
-            "_page_idx": page_idx,
-            "_highlight_text": highlight_text
-        })
+    if include_screenshots and issues and pdf_path and os.path.exists(pdf_path) and work_dir:
+        screenshots_dir = os.path.join(work_dir, "issue_screenshots")
+        os.makedirs(screenshots_dir, exist_ok=True)
+        pdf_doc = fitz.open(pdf_path)
 
-    if not ace_cmd or not ace_env:
-        try:
-            epubcheck_jar, ace_cmd, ace_env = ensure_external_tools(epubcheck_jar)
-        except Exception as e:
-            log("System Setup", "Tools", "Download/Install", str(e), "ERROR", "Tool setup failed")
-            ace_cmd, ace_env = "ace", os.environ.copy()
+        # Deduplicate identical (page_idx, highlight_text) renders for speed
+        render_cache = {}
+        for row_i, issue in enumerate(issues):
+            p_idx = issue.get("_page_idx")
+            if p_idx is None and spine_files:
+                p_idx = resolve_page_index_from_location(issue.get("Page / File", ""), spine_files)
 
-    executor = ThreadPoolExecutor(max_workers=2)
-    future_ec = executor.submit(run_epubcheck_task, epubcheck_jar, epub_path, work_dir)
-    future_ace = executor.submit(run_ace_task, ace_cmd, epub_path, work_dir, ace_env)
+            h_txt = issue.get("_highlight_text", "")
+            if p_idx is not None and 0 <= p_idx < len(pdf_doc):
+                cache_key = (p_idx, h_txt)
+                if cache_key not in render_cache:
+                    img_file = os.path.join(screenshots_dir, f"issue_{row_i}.jpg")
+                    render_cache[cache_key] = generate_issue_screenshot(pdf_doc, p_idx, h_txt, img_file)
+                screenshot_paths[row_i] = render_cache[cache_key]
 
-    pdf_doc = fitz.open(pdf_path)
+        pdf_doc.close()
 
-    with zipfile.ZipFile(epub_path, "r") as epub_zip:
-        zip_names = set(epub_zip.namelist())
-        container_soup = BeautifulSoup(epub_zip.read("META-INF/container.xml"), "xml")
-        opf_path = container_soup.find("rootfile")["full-path"]
-        opf_dir = os.path.dirname(opf_path)
-        opf_soup = BeautifulSoup(epub_zip.read(opf_path), "xml")
-
-        manifest = {item["id"]: item["href"] for item in opf_soup.find_all("item")}
-        spine_files = [manifest[ref["idref"]] for ref in opf_soup.find_all("itemref") if ref["idref"] in manifest]
-
-        # ==========================================
-        # 1. METADATA CHECK
-        # ==========================================
-        pdf_meta = pdf_doc.metadata
-        epub_title = opf_soup.find("dc:title").text.strip() if opf_soup.find("dc:title") else "Missing"
-        epub_author = opf_soup.find("dc:creator").text.strip() if opf_soup.find("dc:creator") else "Missing"
-        epub_lang = opf_soup.find("dc:language").text.strip() if opf_soup.find("dc:language") else "Missing"
-
-        epub_isbn = "Missing"
-        for ident in opf_soup.find_all("dc:identifier"):
-            val = RE_NON_ISBN.sub('', ident.text.upper())
-            if len(val) in [10, 13]:
-                epub_isbn = val
-                break
-
-        front_text = "".join([pdf_doc[i].get_text() for i in range(min(5, len(pdf_doc)))])
-        isbn_m = RE_ISBN_FIND.search(front_text)
-        pdf_isbn = RE_NON_ISBN.sub('', isbn_m.group(1)) if isbn_m else "Not in PDF text"
-
-        if pdf_isbn != "Not in PDF text" and pdf_isbn != epub_isbn:
-            log("Metadata - ISBN", "content.opf", pdf_isbn, epub_isbn, "FAIL", "ISBN mismatch", page_idx=0, highlight_text=pdf_isbn)
-        elif epub_isbn == "Missing":
-            log("Metadata - ISBN", "content.opf", pdf_isbn, epub_isbn, "FAIL", "ISBN missing", page_idx=0, highlight_text="ISBN")
-
-        pdf_title = pdf_meta.get("title", "").strip()
-        if pdf_title and pdf_title.lower() != epub_title.lower():
-            log("Metadata - Title", "content.opf", pdf_title, epub_title, "CHECK", "Title differs from PDF metadata", page_idx=0, highlight_text=pdf_title)
-
-        pdf_author = pdf_meta.get("author", "").strip()
-        if pdf_author and pdf_author.lower() != epub_author.lower():
-            log("Metadata - Author", "content.opf", pdf_author, epub_author, "CHECK", "Author differs from PDF metadata", page_idx=0, highlight_text=pdf_author)
-
-        if epub_lang == "Missing" or len(epub_lang) < 2:
-            log("Metadata - Language", "content.opf", "ISO Code (e.g., en)", epub_lang, "FAIL", "Invalid language")
-
-        # ==========================================
-        # PARSE ALL SPINE XHTMLs ONCE (LXML FAST PARSER)
-        # ==========================================
-        parsed_pages = {}
-        raw_pages = {}
-        for sp in spine_files:
-            x_path = os.path.normpath(os.path.join(opf_dir, sp)).replace("\\", "/")
-            if x_path in zip_names:
-                raw_html = epub_zip.read(x_path).decode("utf-8", errors="ignore")
-                raw_pages[x_path] = raw_html
-                parsed_pages[x_path] = BeautifulSoup(raw_html, "lxml")
-
-        # ==========================================
-        # 2. PAGINATION (IMAGE COUNT & NON-IMAGE TEXT SYNC)
-        # ==========================================
-        if len(pdf_doc) != len(spine_files):
-            log("Pagination - Count", "Spine", f"{len(pdf_doc)} Pages", f"{len(spine_files)} XHTMLs", "FAIL", "Page count mismatch")
-
-        page_pdf_tokens = {}
-        page_epub_tokens = {}
-
-        for idx in range(min(len(pdf_doc), len(spine_files))):
-            # Exclude text sitting inside/over image regions so image text is treated strictly as image
-            clean_pdf_txt, pdf_img_count = extract_pdf_non_image_text_and_images(pdf_doc[idx])
-            pdf_tokens = RE_WORDS.findall(clean_pdf_txt)
-            page_pdf_tokens[idx] = pdf_tokens
-
-            xhtml_path = os.path.normpath(os.path.join(opf_dir, spine_files[idx])).replace("\\", "/")
-            soup = parsed_pages.get(xhtml_path)
-            if not soup:
-                continue
-
-            epub_spaced_txt = " ".join(soup.stripped_strings)
-            epub_tokens = RE_WORDS.findall(epub_spaced_txt)
-            page_epub_tokens[idx] = epub_tokens
-
-            # Compare image count between Input PDF page & Output EPUB XHTML
-            epub_img_count = len(soup.find_all(["img", "svg"]))
-            if pdf_img_count != epub_img_count:
-                log(
-                    "Pagination - Images",
-                    f"Page {idx+1} ({spine_files[idx]})",
-                    f"{pdf_img_count} image(s)",
-                    f"{epub_img_count} image(s)",
-                    "FAIL",
-                    f"Image count mismatch (PDF has {pdf_img_count} image(s), EPUB has {epub_img_count})",
-                    page_idx=idx,
-                    highlight_text=""
-                )
-
-            # Compare body text content (excluding text embedded on images)
-            if len(pdf_tokens) > 0:
-                diff = abs(len(pdf_tokens) - len(epub_tokens)) / len(pdf_tokens)
-                if diff > 0.15:
-                    sample_phrase = " ".join(pdf_tokens[:4])
-                    log(
-                        "Pagination - Content",
-                        f"Page {idx+1} ({spine_files[idx]})",
-                        f"~{len(pdf_tokens)} words (excl. image text)",
-                        f"~{len(epub_tokens)} words",
-                        "FAIL",
-                        f"{int(diff*100)}% body text difference",
-                        page_idx=idx,
-                        highlight_text=sample_phrase
-                    )
-
-        # ==========================================
-        # 3. TOC CONTENT & NAVIGATION CHECK
-        # ==========================================
-        pdf_toc = pdf_doc.get_toc()
-        nav_item = opf_soup.find("item", {"properties": re.compile(r'\bnav\b')})
-        if not nav_item:
-            log("TOC - Missing", "content.opf", "nav.xhtml", "Missing", "FAIL", "No nav document")
-        else:
-            nav_path = os.path.normpath(os.path.join(opf_dir, nav_item["href"])).replace("\\", "/")
-            nav_soup = parsed_pages.get(nav_path) or BeautifulSoup(epub_zip.read(nav_path).decode("utf-8"), "lxml")
-            toc_nav = nav_soup.find("nav", {"epub:type": "toc"}) or nav_soup.find("nav")
-            links = toc_nav.find_all("a") if toc_nav else []
-
-            if len(pdf_toc) != len(links):
-                log("TOC - Count", nav_path, f"{len(pdf_toc)} bookmarks", f"{len(links)} TOC links", "CHECK", "TOC count differs")
-
-            for i, link in enumerate(links):
-                title = link.get_text(strip=True)
-                href = link.get("href", "")
-                t_file, _, t_id = href.partition("#")
-                full_t = os.path.normpath(os.path.join(os.path.dirname(nav_path), t_file)).replace("\\", "/")
-                exp_p_idx = (pdf_toc[i][2] - 1) if (i < len(pdf_toc) and pdf_toc[i][2] >= 1) else None
-
-                if full_t not in zip_names:
-                    log("TOC - Broken Link", title, "Valid file", href, "FAIL", "Target XHTML missing", page_idx=exp_p_idx, highlight_text=title)
-                    continue
-
-                t_soup = parsed_pages.get(full_t) or BeautifulSoup(epub_zip.read(full_t).decode("utf-8"), "lxml")
-                if t_id and not t_soup.find(id=t_id):
-                    log("TOC - Broken Anchor", title, f"#{t_id}", "Missing ID", "FAIL", "Anchor ID not found", page_idx=exp_p_idx, highlight_text=title)
-
-                if i < len(pdf_toc):
-                    exp_title, exp_page = pdf_toc[i][1].strip(), pdf_toc[i][2]
-                    if exp_title.lower() != title.lower():
-                        log("TOC - Label", f"Item {i+1}", exp_title, title, "FAIL", "TOC text mismatch", page_idx=exp_p_idx, highlight_text=exp_title)
-                    rel_t = os.path.relpath(full_t, opf_dir).replace("\\", "/")
-                    if rel_t in spine_files:
-                        act_page = spine_files.index(rel_t) + 1
-                        if act_page != exp_page:
-                            log("TOC - Page Link", title, f"Page {exp_page}", f"Page {act_page}", "FAIL", "Links to wrong page", page_idx=exp_p_idx, highlight_text=exp_title)
-
-        # ==========================================
-        # 4. WCAG 2.1 CONTRAST & 5. NVDA SPEECH / WORD TAG CHECK
-        # ==========================================
-        css_rules = {}
-        for f in zip_names:
-            if f.endswith(".css"):
-                blocks = RE_CSS_BLOCK.findall(epub_zip.read(f).decode("utf-8", errors="ignore"))
-                for sel_group, body in blocks:
-                    body_low = body.lower()
-                    body_compact = body_low.replace(" ", "")
-                    is_hidden = (
-                        "display:none" in body_compact
-                        or "visibility:hidden" in body_compact
-                        or "-webkit-text-fill-color:transparent" in body_compact
-                        or "color:transparent" in body_compact
-                    )
-                    op_m = RE_OPACITY.search(body_low)
-                    if op_m and float(op_m.group(1)) <= 0.05:
-                        is_hidden = True
-
-                    fg = RE_FG_COLOR.search(body)
-                    bg = RE_BG_COLOR.search(body)
-                    fg_val = parse_color(fg.group(1)) if fg else None
-                    bg_val = parse_color(bg.group(1)) if bg else None
-                    if fg_val or bg_val or is_hidden:
-                        for sel in sel_group.split(","):
-                            s_clean = sel.strip()
-                            if s_clean not in css_rules:
-                                css_rules[s_clean] = {"fg": None, "bg": None, "hidden": False}
-                            if fg_val:
-                                css_rules[s_clean]["fg"] = fg_val
-                            if bg_val:
-                                css_rules[s_clean]["bg"] = bg_val
-                            if is_hidden:
-                                css_rules[s_clean]["hidden"] = True
-
-        color_cache = {}
-        for idx, sp in enumerate(spine_files):
-            x_path = os.path.normpath(os.path.join(opf_dir, sp)).replace("\\", "/")
-            raw_html = raw_pages.get(x_path, "")
-            soup = parsed_pages.get(x_path)
-            if not soup:
-                continue
-
-            page_label = f"Page {idx+1} ({sp})"
-
-            # 5A. Adjacent Tag Without Space (Direct HTML level merge)
-            for w1, w2 in RE_MERGED_TAGS.findall(raw_html):
-                log(
-                    "NVDA - Merged Words (2-to-1)",
-                    page_label,
-                    f"{w1} {w2}",
-                    f"{w1}{w2}",
-                    "FAIL",
-                    "Missing space between adjacent tags; NVDA merges 2 words into 1",
-                    page_idx=idx,
-                    highlight_text=f"{w1} {w2}"
-                )
-
-            # 5B. PDF vs EPUB Word Merge (2-to-1) & Word Split (1-to-2) Check
-            if idx < len(pdf_doc):
-                pdf_tokens = page_pdf_tokens.get(idx, [])
-                epub_tokens = page_epub_tokens.get(idx, [])
-                check_word_merge_and_split(pdf_tokens, epub_tokens, idx, page_label, log)
-
-                # 5C. Missing Inline Letter / Icon Between Words
-                epub_token_set = set(t.lower() for t in epub_tokens)
-                for t_i in range(1, len(pdf_tokens) - 1):
-                    mid_tok = pdf_tokens[t_i]
-                    if len(mid_tok) <= 2 and mid_tok.lower() not in epub_token_set:
-                        prev_w = pdf_tokens[t_i - 1]
-                        next_w = pdf_tokens[t_i + 1]
-                        if prev_w.lower() in epub_token_set and next_w.lower() in epub_token_set:
-                            log(
-                                "NVDA - Missing Inline Letter/Icon",
-                                page_label,
-                                f"{prev_w} [{mid_tok}] {next_w}",
-                                f"{prev_w} {next_w}",
-                                "FAIL",
-                                f"Letter/icon '{mid_tok}' between '{prev_w}' and '{next_w}' in PDF is missing in EPUB code (NVDA skips it)",
-                                page_idx=idx,
-                                highlight_text=f"{prev_w} {mid_tok} {next_w}"
-                            )
-
-                pdf_small_icons = 0
-                for img_info in pdf_doc[idx].get_images(full=True):
-                    w_px, h_px = img_info[2], img_info[3]
-                    if 8 <= w_px <= 120 and 8 <= h_px <= 120:
-                        pdf_small_icons += 1
-
-                epub_accessible_imgs = [
-                    im for im in soup.find_all("img")
-                    if im.get("alt", "").strip() != ""
-                ]
-                if pdf_small_icons > 0 and len(epub_accessible_imgs) < pdf_small_icons:
-                    log(
-                        "NVDA - Missing Icon Markup",
-                        page_label,
-                        f"{pdf_small_icons} inline icon(s) from PDF",
-                        f"{len(epub_accessible_imgs)} accessible <img> in EPUB",
-                        "FAIL",
-                        "Inline icon(s) from PDF were flattened into background without <img>/alt code; NVDA cannot read them",
-                        page_idx=idx,
-                        highlight_text=""
-                    )
-
-            # 5D. Image Alt & Empty Alt (Skipped Inline Icon) Check
-            for img in soup.find_all("img"):
-                src = img.get("src", "")
-                parent_txt = img.parent.get_text(strip=True)[:40] if img.parent else ""
-                if not img.has_attr("alt"):
-                    log("NVDA - Image Alt", page_label, "alt attribute", "Missing", "FAIL", f"Image {src} has no alt", page_idx=idx, highlight_text=parent_txt)
-                elif img.get("alt", "").strip() == "":
-                    prev_txt = img.previous_sibling.strip() if isinstance(img.previous_sibling, str) else ""
-                    next_txt = img.next_sibling.strip() if isinstance(img.next_sibling, str) else ""
-                    if prev_txt or next_txt or parent_txt:
-                        log(
-                            "NVDA - Skipped Inline Icon",
-                            page_label,
-                            "Descriptive alt text",
-                            'alt="" (Empty)',
-                            "FAIL",
-                            f"Inline icon '{src}' between text has empty alt=''; NVDA skips reading it",
-                            page_idx=idx,
-                            highlight_text=parent_txt
-                        )
-
-            # 5E. Inline SVG & Empty Glyph/Icon Tag Check
-            for svg in soup.find_all("svg"):
-                has_label = svg.get("aria-label") or svg.get("aria-labelledby") or svg.find("title")
-                parent_txt = svg.parent.get_text(strip=True)[:40] if svg.parent else ""
-                if not has_label and parent_txt:
-                    log(
-                        "NVDA - Skipped SVG Icon",
-                        page_label,
-                        "aria-label or <title>",
-                        "Unlabeled <svg>",
-                        "FAIL",
-                        "Inline SVG icon next to text has no accessible label; NVDA skips it",
-                        page_idx=idx,
-                        highlight_text=parent_txt
-                    )
-
-            for icon_tag in soup.find_all(["span", "i"]):
-                if not icon_tag.get_text(strip=True) and not icon_tag.find(["img", "svg"]):
-                    cls_str = " ".join(icon_tag.get("class") or []).lower()
-                    style_str = icon_tag.get("style", "").lower()
-                    if ("icon" in cls_str or "char" in cls_str or "glyph" in cls_str or "background-image" in style_str):
-                        if not icon_tag.get("aria-label"):
-                            parent_txt = icon_tag.parent.get_text(strip=True)[:40] if icon_tag.parent else ""
-                            log(
-                                "NVDA - Skipped Glyph/Icon",
-                                page_label,
-                                "aria-label attribute",
-                                f"Empty <{icon_tag.name}>",
-                                "FAIL",
-                                f"Empty icon element ({cls_str or 'inline style'}) has no aria-label; NVDA skips it",
-                                page_idx=idx,
-                                highlight_text=parent_txt
-                            )
-
-            # 4. WCAG 2.1 Contrast Check
-            page_bg_rgb = get_page_dominant_bg(pdf_doc[idx]) if idx < len(pdf_doc) else (255, 255, 255)
-            for tag in soup.find_all(string=True):
-                txt = tag.strip()
-                if not txt or tag.parent.name in ["style", "script", "title"]:
-                    continue
-
-                fg_rgb, bg_rgb = resolve_element_colors(tag.parent, css_rules, page_bg_rgb)
-                if fg_rgb is None or bg_rgb is None:
-                    continue
-
-                pair = (fg_rgb, bg_rgb)
-                if pair not in color_cache:
-                    color_cache[pair] = contrast_ratio(fg_rgb, bg_rgb)
-
-                ratio = color_cache[pair]
-                if ratio < 4.5:
-                    log(
-                        "WCAG 2.1 Contrast",
-                        page_label,
-                        ">= 4.5:1",
-                        f"{ratio:.2f}:1",
-                        "FAIL",
-                        f"Low contrast (RGB {fg_rgb} on RGB {bg_rgb}) for '{txt[:25]}'",
-                        page_idx=idx,
-                        highlight_text=txt[:40]
-                    )
-
-    # Collect parallel results from EPUBCheck & DAISY Ace
-    for item in future_ec.result():
-        log(*item)
-    for item in future_ace.result():
-        log(*item)
-    executor.shutdown(wait=False)
-
-    # ==========================================
-    # GENERATE HIGHLIGHTED SCREENSHOTS FOR EVERY ISSUE
-    # ==========================================
-    screenshots_dir = os.path.join(work_dir, "issue_screenshots")
-    os.makedirs(screenshots_dir, exist_ok=True)
-    screenshot_paths = []
-
-    for row_i, issue in enumerate(issues):
-        p_idx = issue.get("_page_idx")
-        if p_idx is None:
-            p_idx = resolve_page_index_from_location(issue.get("Page / File", ""), spine_files)
-
-        if p_idx is not None and 0 <= p_idx < len(pdf_doc):
-            img_file = os.path.join(screenshots_dir, f"issue_{row_i}.png")
-            saved_img = generate_issue_screenshot(pdf_doc, p_idx, issue.get("_highlight_text", ""), img_file)
-            screenshot_paths.append(saved_img)
-        else:
-            screenshot_paths.append(None)
-
-    pdf_doc.close()
-
-    # ==========================================
-    # EXPORT FORMATTED EXCEL WITH EMBEDDED SCREENSHOTS
-    # ==========================================
     if issues:
         clean_rows = []
         for idx_r, item in enumerate(issues):
-            clean_rows.append({
+            row_dict = {
                 "Category": item["Category"],
                 "Page / File": item["Page / File"],
                 "Expected (Input PDF / Standard)": item["Expected (Input PDF / Standard)"],
                 "Actual (Output EPUB)": item["Actual (Output EPUB)"],
                 "Status": item["Status"],
                 "Remarks": item["Remarks"],
-                "Screenshot": "No page preview" if screenshot_paths[idx_r] is None else ""
-            })
+            }
+            if include_screenshots:
+                row_dict["Screenshot"] = "No page preview" if screenshot_paths[idx_r] is None else ""
+            clean_rows.append(row_dict)
         df = pd.DataFrame(clean_rows)
     else:
         df = pd.DataFrame([{"Category": "All", "Status": "PASS", "Remarks": "No issues found!"}])
@@ -902,7 +515,6 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
 
             ws.column_dimensions[col_letter].width = min(max(max_len + 5, 14), 52)
 
-        # Embed highlighted screenshots into Screenshot column
         if has_ss_col:
             for r_offset, img_path in enumerate(row_img_paths):
                 excel_row = r_offset + 2
@@ -913,7 +525,7 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
                 if img_path and os.path.exists(img_path):
                     try:
                         xl_img = XLImage(img_path)
-                        max_w, max_h = 290, 110
+                        max_w, max_h = 285, 105
                         scale = min(max_w / xl_img.width, max_h / xl_img.height, 1.0)
                         xl_img.width = int(xl_img.width * scale)
                         xl_img.height = int(xl_img.height * scale)
@@ -938,3 +550,372 @@ def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ac
             format_worksheet(writer.sheets[s_name], sub_df, sub_imgs)
 
     return df
+
+
+def run_full_qc(pdf_path, epub_path, epubcheck_jar, excel_out_path, work_dir, ace_cmd=None, ace_env=None, include_screenshots=False):
+    issues = []
+
+    def log(category, location, expected, actual, status="FAIL", remarks="", page_idx=None, highlight_text=""):
+        issues.append({
+            "Category": category,
+            "Page / File": location,
+            "Expected (Input PDF / Standard)": expected,
+            "Actual (Output EPUB)": actual,
+            "Status": status,
+            "Remarks": remarks,
+            "_page_idx": page_idx,
+            "_highlight_text": highlight_text
+        })
+
+    if not ace_cmd or not ace_env:
+        try:
+            epubcheck_jar, ace_cmd, ace_env = ensure_external_tools(epubcheck_jar)
+        except Exception as e:
+            log("System Setup", "Tools", "Download/Install", str(e), "ERROR", "Tool setup failed")
+            ace_cmd, ace_env = "ace", os.environ.copy()
+
+    executor = ThreadPoolExecutor(max_workers=2)
+    future_ec = executor.submit(run_epubcheck_task, epubcheck_jar, epub_path, work_dir)
+    future_ace = executor.submit(run_ace_task, ace_cmd, epub_path, work_dir, ace_env)
+
+    pdf_doc = fitz.open(pdf_path)
+
+    with zipfile.ZipFile(epub_path, "r") as epub_zip:
+        zip_names = set(epub_zip.namelist())
+        container_soup = BeautifulSoup(epub_zip.read("META-INF/container.xml"), "xml")
+        opf_path = container_soup.find("rootfile")["full-path"]
+        opf_dir = os.path.dirname(opf_path)
+        opf_soup = BeautifulSoup(epub_zip.read(opf_path), "xml")
+
+        manifest = {item["id"]: item["href"] for item in opf_soup.find_all("item")}
+        spine_files = [manifest[ref["idref"]] for ref in opf_soup.find_all("itemref") if ref["idref"] in manifest]
+
+        # 1. METADATA CHECK
+        pdf_meta = pdf_doc.metadata
+        epub_title = opf_soup.find("dc:title").text.strip() if opf_soup.find("dc:title") else "Missing"
+        epub_author = opf_soup.find("dc:creator").text.strip() if opf_soup.find("dc:creator") else "Missing"
+        epub_lang = opf_soup.find("dc:language").text.strip() if opf_soup.find("dc:language") else "Missing"
+
+        epub_isbn = "Missing"
+        for ident in opf_soup.find_all("dc:identifier"):
+            val = RE_NON_ISBN.sub('', ident.text.upper())
+            if len(val) in [10, 13]:
+                epub_isbn = val
+                break
+
+        front_text = "".join([pdf_doc[i].get_text() for i in range(min(5, len(pdf_doc)))])
+        isbn_m = RE_ISBN_FIND.search(front_text)
+        pdf_isbn = RE_NON_ISBN.sub('', isbn_m.group(1)) if isbn_m else "Not in PDF text"
+
+        if pdf_isbn != "Not in PDF text" and pdf_isbn != epub_isbn:
+            log("Metadata - ISBN", "content.opf", pdf_isbn, epub_isbn, "FAIL", "ISBN mismatch", page_idx=0, highlight_text=pdf_isbn)
+        elif epub_isbn == "Missing":
+            log("Metadata - ISBN", "content.opf", pdf_isbn, epub_isbn, "FAIL", "ISBN missing", page_idx=0, highlight_text="ISBN")
+
+        pdf_title = pdf_meta.get("title", "").strip()
+        if pdf_title and pdf_title.lower() != epub_title.lower():
+            log("Metadata - Title", "content.opf", pdf_title, epub_title, "CHECK", "Title differs from PDF metadata", page_idx=0, highlight_text=pdf_title)
+
+        pdf_author = pdf_meta.get("author", "").strip()
+        if pdf_author and pdf_author.lower() != epub_author.lower():
+            log("Metadata - Author", "content.opf", pdf_author, epub_author, "CHECK", "Author differs from PDF metadata", page_idx=0, highlight_text=pdf_author)
+
+        if epub_lang == "Missing" or len(epub_lang) < 2:
+            log("Metadata - Language", "content.opf", "ISO Code (e.g., en)", epub_lang, "FAIL", "Invalid language")
+
+        # PARSE ALL SPINE XHTMLs ONCE
+        parsed_pages = {}
+        raw_pages = {}
+        for sp in spine_files:
+            x_path = os.path.normpath(os.path.join(opf_dir, sp)).replace("\\", "/")
+            if x_path in zip_names:
+                raw_html = epub_zip.read(x_path).decode("utf-8", errors="ignore")
+                raw_pages[x_path] = raw_html
+                parsed_pages[x_path] = BeautifulSoup(raw_html, "lxml")
+
+        # 2. PAGINATION (IMAGE COUNT & NON-IMAGE TEXT SYNC)
+        if len(pdf_doc) != len(spine_files):
+            log("Pagination - Count", "Spine", f"{len(pdf_doc)} Pages", f"{len(spine_files)} XHTMLs", "FAIL", "Page count mismatch")
+
+        page_pdf_tokens = {}
+        page_epub_tokens = {}
+
+        for idx in range(min(len(pdf_doc), len(spine_files))):
+            clean_pdf_txt, pdf_img_count = extract_pdf_non_image_text_and_images(pdf_doc[idx])
+            pdf_tokens = RE_WORDS.findall(clean_pdf_txt)
+            page_pdf_tokens[idx] = pdf_tokens
+
+            xhtml_path = os.path.normpath(os.path.join(opf_dir, spine_files[idx])).replace("\\", "/")
+            soup = parsed_pages.get(xhtml_path)
+            if not soup:
+                continue
+
+            epub_spaced_txt = " ".join(soup.stripped_strings)
+            epub_tokens = RE_WORDS.findall(epub_spaced_txt)
+            page_epub_tokens[idx] = epub_tokens
+
+            epub_img_count = len(soup.find_all(["img", "svg"]))
+            if pdf_img_count != epub_img_count:
+                log(
+                    "Pagination - Images",
+                    f"Page {idx+1} ({spine_files[idx]})",
+                    f"{pdf_img_count} image(s)",
+                    f"{epub_img_count} image(s)",
+                    "FAIL",
+                    f"Image count mismatch (PDF has {pdf_img_count} image(s), EPUB has {epub_img_count})",
+                    page_idx=idx,
+                    highlight_text=""
+                )
+
+            if len(pdf_tokens) > 0:
+                diff = abs(len(pdf_tokens) - len(epub_tokens)) / len(pdf_tokens)
+                if diff > 0.15:
+                    sample_phrase = " ".join(pdf_tokens[:4])
+                    log(
+                        "Pagination - Content",
+                        f"Page {idx+1} ({spine_files[idx]})",
+                        f"~{len(pdf_tokens)} words (excl. image text)",
+                        f"~{len(epub_tokens)} words",
+                        "FAIL",
+                        f"{int(diff*100)}% body text difference",
+                        page_idx=idx,
+                        highlight_text=sample_phrase
+                    )
+
+        # 3. TOC CONTENT & NAVIGATION CHECK
+        pdf_toc = pdf_doc.get_toc()
+        nav_item = opf_soup.find("item", {"properties": re.compile(r'\bnav\b')})
+        if not nav_item:
+            log("TOC - Missing", "content.opf", "nav.xhtml", "Missing", "FAIL", "No nav document")
+        else:
+            nav_path = os.path.normpath(os.path.join(opf_dir, nav_item["href"])).replace("\\", "/")
+            nav_soup = parsed_pages.get(nav_path) or BeautifulSoup(epub_zip.read(nav_path).decode("utf-8"), "lxml")
+            toc_nav = nav_soup.find("nav", {"epub:type": "toc"}) or nav_soup.find("nav")
+            links = toc_nav.find_all("a") if toc_nav else []
+
+            if len(pdf_toc) != len(links):
+                log("TOC - Count", nav_path, f"{len(pdf_toc)} bookmarks", f"{len(links)} TOC links", "CHECK", "TOC count differs")
+
+            for i, link in enumerate(links):
+                title = link.get_text(strip=True)
+                href = link.get("href", "")
+                t_file, _, t_id = href.partition("#")
+                full_t = os.path.normpath(os.path.join(os.path.dirname(nav_path), t_file)).replace("\\", "/")
+                exp_p_idx = (pdf_toc[i][2] - 1) if (i < len(pdf_toc) and pdf_toc[i][2] >= 1) else None
+
+                if full_t not in zip_names:
+                    log("TOC - Broken Link", title, "Valid file", href, "FAIL", "Target XHTML missing", page_idx=exp_p_idx, highlight_text=title)
+                    continue
+
+                t_soup = parsed_pages.get(full_t) or BeautifulSoup(epub_zip.read(full_t).decode("utf-8"), "lxml")
+                if t_id and not t_soup.find(id=t_id):
+                    log("TOC - Broken Anchor", title, f"#{t_id}", "Missing ID", "FAIL", "Anchor ID not found", page_idx=exp_p_idx, highlight_text=title)
+
+                if i < len(pdf_toc):
+                    exp_title, exp_page = pdf_toc[i][1].strip(), pdf_toc[i][2]
+                    if exp_title.lower() != title.lower():
+                        log("TOC - Label", f"Item {i+1}", exp_title, title, "FAIL", "TOC text mismatch", page_idx=exp_p_idx, highlight_text=exp_title)
+                    rel_t = os.path.relpath(full_t, opf_dir).replace("\\", "/")
+                    if rel_t in spine_files:
+                        act_page = spine_files.index(rel_t) + 1
+                        if act_page != exp_page:
+                            log("TOC - Page Link", title, f"Page {exp_page}", f"Page {act_page}", "FAIL", "Links to wrong page", page_idx=exp_p_idx, highlight_text=exp_title)
+
+        # 4. WCAG 2.1 CONTRAST & 5. NVDA SPEECH / WORD TAG CHECK
+        css_rules = {}
+        for f in zip_names:
+            if f.endswith(".css"):
+                blocks = RE_CSS_BLOCK.findall(epub_zip.read(f).decode("utf-8", errors="ignore"))
+                for sel_group, body in blocks:
+                    body_low = body.lower()
+                    body_compact = body_low.replace(" ", "")
+                    is_hidden = (
+                        "display:none" in body_compact
+                        or "visibility:hidden" in body_compact
+                        or "-webkit-text-fill-color:transparent" in body_compact
+                        or "color:transparent" in body_compact
+                    )
+                    op_m = RE_OPACITY.search(body_low)
+                    if op_m and float(op_m.group(1)) <= 0.05:
+                        is_hidden = True
+
+                    fg = RE_FG_COLOR.search(body)
+                    bg = RE_BG_COLOR.search(body)
+                    fg_val = parse_color(fg.group(1)) if fg else None
+                    bg_val = parse_color(bg.group(1)) if bg else None
+                    if fg_val or bg_val or is_hidden:
+                        for sel in sel_group.split(","):
+                            s_clean = sel.strip()
+                            if s_clean not in css_rules:
+                                css_rules[s_clean] = {"fg": None, "bg": None, "hidden": False}
+                            if fg_val:
+                                css_rules[s_clean]["fg"] = fg_val
+                            if bg_val:
+                                css_rules[s_clean]["bg"] = bg_val
+                            if is_hidden:
+                                css_rules[s_clean]["hidden"] = True
+
+        color_cache = {}
+        for idx, sp in enumerate(spine_files):
+            x_path = os.path.normpath(os.path.join(opf_dir, sp)).replace("\\", "/")
+            raw_html = raw_pages.get(x_path, "")
+            soup = parsed_pages.get(x_path)
+            if not soup:
+                continue
+
+            page_label = f"Page {idx+1} ({sp})"
+
+            for w1, w2 in RE_MERGED_TAGS.findall(raw_html):
+                log(
+                    "NVDA - Merged Words (2-to-1)",
+                    page_label,
+                    f"{w1} {w2}",
+                    f"{w1}{w2}",
+                    "FAIL",
+                    "Missing space between adjacent tags; NVDA merges 2 words into 1",
+                    page_idx=idx,
+                    highlight_text=f"{w1} {w2}"
+                )
+
+            if idx < len(pdf_doc):
+                pdf_tokens = page_pdf_tokens.get(idx, [])
+                epub_tokens = page_epub_tokens.get(idx, [])
+                check_word_merge_and_split(pdf_tokens, epub_tokens, idx, page_label, log)
+
+                epub_token_set = set(t.lower() for t in epub_tokens)
+                for t_i in range(1, len(pdf_tokens) - 1):
+                    mid_tok = pdf_tokens[t_i]
+                    if len(mid_tok) <= 2 and mid_tok.lower() not in epub_token_set:
+                        prev_w = pdf_tokens[t_i - 1]
+                        next_w = pdf_tokens[t_i + 1]
+                        if prev_w.lower() in epub_token_set and next_w.lower() in epub_token_set:
+                            log(
+                                "NVDA - Missing Inline Letter/Icon",
+                                page_label,
+                                f"{prev_w} [{mid_tok}] {next_w}",
+                                f"{prev_w} {next_w}",
+                                "FAIL",
+                                f"Letter/icon '{mid_tok}' between '{prev_w}' and '{next_w}' in PDF is missing in EPUB code (NVDA skips it)",
+                                page_idx=idx,
+                                highlight_text=f"{prev_w} {mid_tok} {next_w}"
+                            )
+
+                pdf_small_icons = 0
+                for img_info in pdf_doc[idx].get_images(full=True):
+                    w_px, h_px = img_info[2], img_info[3]
+                    if 8 <= w_px <= 120 and 8 <= h_px <= 120:
+                        pdf_small_icons += 1
+
+                epub_accessible_imgs = [
+                    im for im in soup.find_all("img")
+                    if im.get("alt", "").strip() != ""
+                ]
+                if pdf_small_icons > 0 and len(epub_accessible_imgs) < pdf_small_icons:
+                    log(
+                        "NVDA - Missing Icon Markup",
+                        page_label,
+                        f"{pdf_small_icons} inline icon(s) from PDF",
+                        f"{len(epub_accessible_imgs)} accessible <img> in EPUB",
+                        "FAIL",
+                        "Inline icon(s) from PDF were flattened into background without <img>/alt code; NVDA cannot read them",
+                        page_idx=idx,
+                        highlight_text=""
+                    )
+
+            for img in soup.find_all("img"):
+                src = img.get("src", "")
+                parent_txt = img.parent.get_text(strip=True)[:40] if img.parent else ""
+                if not img.has_attr("alt"):
+                    log("NVDA - Image Alt", page_label, "alt attribute", "Missing", "FAIL", f"Image {src} has no alt", page_idx=idx, highlight_text=parent_txt)
+                elif img.get("alt", "").strip() == "":
+                    prev_txt = img.previous_sibling.strip() if isinstance(img.previous_sibling, str) else ""
+                    next_txt = img.next_sibling.strip() if isinstance(img.next_sibling, str) else ""
+                    if prev_txt or next_txt or parent_txt:
+                        log(
+                            "NVDA - Skipped Inline Icon",
+                            page_label,
+                            "Descriptive alt text",
+                            'alt="" (Empty)',
+                            "FAIL",
+                            f"Inline icon '{src}' between text has empty alt=''; NVDA skips reading it",
+                            page_idx=idx,
+                            highlight_text=parent_txt
+                        )
+
+            for svg in soup.find_all("svg"):
+                has_label = svg.get("aria-label") or svg.get("aria-labelledby") or svg.find("title")
+                parent_txt = svg.parent.get_text(strip=True)[:40] if svg.parent else ""
+                if not has_label and parent_txt:
+                    log(
+                        "NVDA - Skipped SVG Icon",
+                        page_label,
+                        "aria-label or <title>",
+                        "Unlabeled <svg>",
+                        "FAIL",
+                        "Inline SVG icon next to text has no accessible label; NVDA skips it",
+                        page_idx=idx,
+                        highlight_text=parent_txt
+                    )
+
+            for icon_tag in soup.find_all(["span", "i"]):
+                if not icon_tag.get_text(strip=True) and not icon_tag.find(["img", "svg"]):
+                    cls_str = " ".join(icon_tag.get("class") or []).lower()
+                    style_str = icon_tag.get("style", "").lower()
+                    if ("icon" in cls_str or "char" in cls_str or "glyph" in cls_str or "background-image" in style_str):
+                        if not icon_tag.get("aria-label"):
+                            parent_txt = icon_tag.parent.get_text(strip=True)[:40] if icon_tag.parent else ""
+                            log(
+                                "NVDA - Skipped Glyph/Icon",
+                                page_label,
+                                "aria-label attribute",
+                                f"Empty <{icon_tag.name}>",
+                                "FAIL",
+                                f"Empty icon element ({cls_str or 'inline style'}) has no aria-label; NVDA skips it",
+                                page_idx=idx,
+                                highlight_text=parent_txt
+                            )
+
+            page_bg_rgb = get_page_dominant_bg(pdf_doc[idx]) if idx < len(pdf_doc) else (255, 255, 255)
+            for tag in soup.find_all(string=True):
+                txt = tag.strip()
+                if not txt or tag.parent.name in ["style", "script", "title"]:
+                    continue
+
+                fg_rgb, bg_rgb = resolve_element_colors(tag.parent, css_rules, page_bg_rgb)
+                if fg_rgb is None or bg_rgb is None:
+                    continue
+
+                pair = (fg_rgb, bg_rgb)
+                if pair not in color_cache:
+                    color_cache[pair] = contrast_ratio(fg_rgb, bg_rgb)
+
+                ratio = color_cache[pair]
+                if ratio < 4.5:
+                    log(
+                        "WCAG 2.1 Contrast",
+                        page_label,
+                        ">= 4.5:1",
+                        f"{ratio:.2f}:1",
+                        "FAIL",
+                        f"Low contrast (RGB {fg_rgb} on RGB {bg_rgb}) for '{txt[:25]}'",
+                        page_idx=idx,
+                        highlight_text=txt[:40]
+                    )
+
+    pdf_doc.close()
+
+    for item in future_ec.result():
+        log(*item)
+    for item in future_ace.result():
+        log(*item)
+    executor.shutdown(wait=False)
+
+    df = export_issues_to_excel(
+        issues=issues,
+        excel_out_path=excel_out_path,
+        pdf_path=pdf_path,
+        spine_files=spine_files,
+        work_dir=work_dir,
+        include_screenshots=include_screenshots
+    )
+    return df, issues, spine_files
