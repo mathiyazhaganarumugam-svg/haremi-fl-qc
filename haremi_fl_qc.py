@@ -13,7 +13,6 @@ from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.drawing.image import Image as XLImage
 
-# Pre-compile regex patterns once
 RE_NON_ISBN = re.compile(r'[^0-9X]')
 RE_ISBN_FIND = re.compile(r'(?:ISBN(?:-1[03])?:?\s*)?((?:97[89][- ]?)?[0-9]{1,5}[- ]?[0-9]+[- ]?[0-9]+[- ]?[0-9X])')
 RE_WORDS = re.compile(r'[A-Za-z0-9]+')
@@ -76,7 +75,7 @@ def contrast_ratio(rgb1, rgb2):
 
 
 def ensure_external_tools(epubcheck_jar):
-    """Download/install EPUBCheck & DAISY Ace once and cache paths with headless Chromium wrapper."""
+    """Download/install EPUBCheck & DAISY Ace once and force sandbox-free headless Chromium via PATH."""
     if not os.path.exists(epubcheck_jar):
         cached_jar = "/tmp/epubcheck-5.3.0/epubcheck.jar"
         if not os.path.exists(cached_jar):
@@ -93,8 +92,8 @@ def ensure_external_tools(epubcheck_jar):
     ace_cmd = "ace"
     env = os.environ.copy()
     env["PUPPETEER_SKIP_CHROMIUM_DOWNLOAD"] = "true"
-    env["DBUS_SESSION_BUS_ADDRESS"] = "disabled:"
-    env["DBUS_SYSTEM_BUS_ADDRESS"] = "disabled:"
+    env.pop("DBUS_SESSION_BUS_ADDRESS", None)
+    env.pop("DBUS_SYSTEM_BUS_ADDRESS", None)
 
     real_chromium = None
     for chrom_path in ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"]:
@@ -102,18 +101,20 @@ def ensure_external_tools(epubcheck_jar):
             real_chromium = chrom_path
             break
 
-    # Create sandbox-free headless wrapper for Chromium so Puppeteer/DAISY Ace runs cleanly in Streamlit Cloud
     if real_chromium:
-        wrapper_path = "/tmp/chromium_headless_wrapper.sh"
-        with open(wrapper_path, "w", encoding="utf-8") as wf:
-            wf.write(
-                f'#!/bin/sh\n'
-                f'exec "{real_chromium}" --no-sandbox --disable-setuid-sandbox '
-                f'--disable-dev-shm-usage --disable-gpu --no-zygote '
-                f'--ozone-platform=headless "$@"\n'
-            )
-        os.chmod(wrapper_path, 0o755)
-        env["PUPPETEER_EXECUTABLE_PATH"] = wrapper_path
+        wrap_dir = "/tmp/chrome_wrap_bin"
+        os.makedirs(wrap_dir, exist_ok=True)
+        for bin_name in ["chromium", "chromium-browser", "google-chrome"]:
+            w_script = os.path.join(wrap_dir, bin_name)
+            with open(w_script, "w", encoding="utf-8") as wf:
+                wf.write(
+                    f'#!/bin/sh\n'
+                    f'exec "{real_chromium}" --no-sandbox --disable-setuid-sandbox '
+                    f'--disable-dev-shm-usage --disable-gpu --no-zygote "$@"\n'
+                )
+            os.chmod(w_script, 0o755)
+        env["PATH"] = f"{wrap_dir}:{env.get('PATH', '')}"
+        env["PUPPETEER_EXECUTABLE_PATH"] = os.path.join(wrap_dir, "chromium")
 
     try:
         subprocess.run(["ace", "--version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, env=env)
@@ -169,14 +170,14 @@ def run_ace_task(ace_cmd, epub_path, work_dir, env):
     results = []
     ace_dir = os.path.join(work_dir, "ace_out")
     run_env = env.copy()
-    run_env["DBUS_SESSION_BUS_ADDRESS"] = "disabled:"
-    run_env["DBUS_SYSTEM_BUS_ADDRESS"] = "disabled:"
+    run_env.pop("DBUS_SESSION_BUS_ADDRESS", None)
+    run_env.pop("DBUS_SYSTEM_BUS_ADDRESS", None)
+
+    has_xvfb = subprocess.run(["which", "xvfb-run"], stdout=subprocess.PIPE, stderr=subprocess.PIPE).returncode == 0
+    cmd = ["xvfb-run", "-a", ace_cmd, "-f", "-o", ace_dir, epub_path] if has_xvfb else [ace_cmd, "-f", "-o", ace_dir, epub_path]
 
     try:
-        res_ace = subprocess.run(
-            [ace_cmd, "-f", "-o", ace_dir, epub_path],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=run_env
-        )
+        res_ace = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=run_env)
         ace_json = os.path.join(ace_dir, "report.json")
         if os.path.exists(ace_json):
             with open(ace_json, "r", encoding="utf-8") as f:
@@ -203,7 +204,7 @@ def run_ace_task(ace_cmd, epub_path, work_dir, env):
                 "Chromium Headless",
                 err_txt or "Execution failed",
                 "ERROR",
-                "Ensure packages.txt has nodejs, npm, chromium & Reboot app",
+                "Add xvfb to packages.txt & Reboot app",
                 None,
                 ""
             ))
@@ -213,7 +214,6 @@ def run_ace_task(ace_cmd, epub_path, work_dir, env):
 
 
 def get_page_dominant_bg(pdf_page):
-    """Sample corner pixels of rendered PDF page to detect actual page background color."""
     try:
         pix = pdf_page.get_pixmap(dpi=36)
         w, h = pix.width, pix.height
@@ -231,11 +231,6 @@ def get_page_dominant_bg(pdf_page):
 
 
 def extract_pdf_non_image_text_and_images(pdf_page):
-    """
-    Separates image regions from normal text on a PDF page:
-    - Excludes words sitting inside/over image rectangles so image text is treated strictly as image.
-    - Returns (clean_non_image_text, visible_image_count).
-    """
     page_area = abs(pdf_page.rect) or 1.0
     image_rects = []
 
@@ -382,10 +377,6 @@ def check_word_merge_and_split(pdf_tokens, epub_tokens, page_idx, page_label, lo
 
 
 def generate_issue_screenshot(pdf_doc, page_idx, highlight_text, out_img_path):
-    """
-    Renders the target PDF page, highlights matching text with a red box + yellow tint,
-    and saves a fast lightweight JPEG image.
-    """
     if page_idx is None or page_idx < 0 or page_idx >= len(pdf_doc):
         return None
 
@@ -454,11 +445,6 @@ def resolve_page_index_from_location(location_str, spine_files):
 
 
 def export_issues_to_excel(issues, excel_out_path, pdf_path=None, spine_files=None, work_dir=None, include_screenshots=False):
-    """
-    Exports QC issues to a formatted Excel workbook.
-    - When `include_screenshots=False`: exports immediately without Screenshot column.
-    - When `include_screenshots=True`: renders highlighted PDF screenshots and embeds them in Column G (`Screenshot`).
-    """
     screenshot_paths = [None] * len(issues)
 
     if include_screenshots and issues and pdf_path and os.path.exists(pdf_path) and work_dir:
