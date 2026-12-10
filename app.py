@@ -62,7 +62,6 @@ st.markdown("""
         letter-spacing: -0.3px;
     }
 
-    /* Secondary Buttons (Logout & Prepare Screenshot) */
     button[kind="secondary"] {
         background-color: #FFFFFF;
         border: 1px solid #93C5FD;
@@ -150,6 +149,16 @@ st.markdown("""
         color: #1E40AF;
         margin-bottom: 6px;
     }
+    /* Larger Step 1 & Step 2 Upload Labels */
+    .step-upload-title {
+        font-size: 14px;
+        font-weight: 800;
+        text-transform: uppercase;
+        letter-spacing: 0.6px;
+        color: #1E3A8A;
+        margin-bottom: 8px;
+        text-align: left;
+    }
     .bento-metric-val {
         font-size: 24px;
         font-weight: 800;
@@ -170,7 +179,6 @@ st.markdown("""
         box-shadow: 0 4px 12px rgba(37, 99, 235, 0.04);
     }
 
-    /* Compact Content-Sized Primary & Download Buttons */
     div.stButton > button[kind="primary"], div.stDownloadButton > button {
         background: linear-gradient(135deg, #2563EB 0%, #1D4ED8 100%);
         color: #FFFFFF;
@@ -298,10 +306,10 @@ st.markdown(pills_html, unsafe_allow_html=True)
 
 u_col1, u_col2 = st.columns(2)
 with u_col1:
-    st.markdown('<div class="bento-card-title" style="text-align:left;">Step 1 — Input PDF</div>', unsafe_allow_html=True)
+    st.markdown('<div class="step-upload-title">Step 1 — Input PDF</div>', unsafe_allow_html=True)
     pdf_file = st.file_uploader("Upload Input PDF", type=["pdf"], label_visibility="collapsed")
 with u_col2:
-    st.markdown('<div class="bento-card-title" style="text-align:left;">Step 2 — Output EPUB</div>', unsafe_allow_html=True)
+    st.markdown('<div class="step-upload-title">Step 2 — Output EPUB</div>', unsafe_allow_html=True)
     epub_file = st.file_uploader("Upload Output EPUB", type=["epub"], label_visibility="collapsed")
 
 st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
@@ -352,9 +360,6 @@ if pdf_file is not None and epub_file is not None:
                 st.session_state["is_clean"] = (len(df) == 1 and df.iloc[0]["Status"] == "PASS")
                 st.session_state["cat_counts"] = df["Category"].apply(lambda x: x.split(" - ")[0]).value_counts().to_dict()
 
-# ==========================================
-# SUMMARY CARDS & COMPACT DUAL DOWNLOAD BUTTONS
-# ==========================================
 if "excel_bytes_no_ss" in st.session_state:
     st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
     m1, m2, m3 = st.columns(3)
@@ -396,7 +401,6 @@ if "excel_bytes_no_ss" in st.session_state:
         ]) + '</div>'
         st.markdown(cat_strip, unsafe_allow_html=True)
 
-    # Compact content-sized buttons side-by-side
     dl_col1, dl_col2, _ = st.columns([1.4, 1.4, 2.2])
     base_rep = st.session_state["report_name"]
 
